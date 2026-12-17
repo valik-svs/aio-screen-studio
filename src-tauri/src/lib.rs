@@ -1,0 +1,202 @@
+mod client;
+mod audio;
+mod capture;
+mod commands;
+mod diagnostics;
+mod theme_store;
+mod playback;
+mod region_picker;
+mod settings;
+
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Emitter, Manager,
+};
+
+struct TrayMenuItems {
+    open: MenuItem<tauri::Wry>,
+    playback: MenuItem<tauri::Wry>,
+    exit: MenuItem<tauri::Wry>,
+}
+
+fn tray_labels(language: &str, paused: bool) -> (&'static str, &'static str, &'static str) {
+    if language == "ru" {
+        ("Открыть AIO Screen Studio", if paused { "Продолжить" } else { "Пауза" }, "Выход")
+    } else {
+        ("Open AIO Screen Studio", if paused { "Play" } else { "Pause" }, "Exit")
+    }
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::tray_labels;
+
+    #[test]
+    fn labels_match_language_and_playback_action() {
+        assert_eq!(tray_labels("ru", false), ("Открыть AIO Screen Studio", "Пауза", "Выход"));
+        assert_eq!(tray_labels("ru", true).1, "Продолжить");
+        assert_eq!(tray_labels("en", false), ("Open AIO Screen Studio", "Pause", "Exit"));
+        assert_eq!(tray_labels("en", true).1, "Play");
+    }
+}
+
+pub(crate) fn refresh_tray_menu(app: &tauri::AppHandle) -> Result<(), String> {
+    let Some(items) = app.try_state::<TrayMenuItems>() else { return Ok(()); };
+    let paused = app.state::<commands::AppState>()
+        .playback
+        .lock()
+        .map_err(|error| error.to_string())?
+        .paused;
+    let language = settings::load(app).language;
+    let (open, playback, exit) = tray_labels(&language, paused);
+    items.open.set_text(open).map_err(|error| error.to_string())?;
+    items.playback.set_text(playback).map_err(|error| error.to_string())?;
+    items.exit.set_text(exit).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+pub fn run() {
+    let app = tauri::Builder::default()
+        .manage(commands::AppState::default())
+        .manage(region_picker::PickerWindowState::default())
+        .invoke_handler(tauri::generate_handler![
+            commands::detect,
+            commands::connect,
+            commands::disconnect,
+            commands::info,
+            commands::set_brightness,
+            commands::start_stream,
+            commands::stop_stream,
+            commands::stream_frame,
+            commands::force_keyframe,
+            commands::stop_daemon,
+            commands::get_telemetry,
+            commands::get_audio_level,
+            commands::list_capture_windows,
+            commands::screen_bounds,
+            commands::begin_region_picker,
+            commands::show_region_picker,
+            commands::end_region_picker,
+            commands::capture_source_frame,
+            commands::get_settings,
+            commands::read_diagnostics,
+            commands::save_settings,
+            commands::set_telemetry_config,
+            commands::list_themes,
+            commands::create_empty_theme,
+            commands::load_theme,
+            commands::save_theme,
+            commands::duplicate_theme,
+            commands::delete_theme,
+            commands::apply_theme_frame,
+            commands::preview_theme_frame,
+            commands::preview_theme_frame_raw,
+            commands::applied_theme_frame_raw,
+            commands::end_theme_preview,
+            commands::applied_theme_id,
+            commands::clear_screen,
+            commands::save_theme_asset,
+            commands::read_theme_asset,
+            commands::read_baked_layer,
+            commands::write_baked_layer,
+            commands::clear_baked_layers,
+        ])
+        .setup(|app| {
+            let language = settings::load(app.handle()).language;
+            let (open_label, playback_label, exit_label) = tray_labels(&language, false);
+            let show = MenuItem::with_id(app, "show", open_label, true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", exit_label, true, None::<&str>)?;
+            let playback_toggle =
+                MenuItem::with_id(app, "playback", playback_label, true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &playback_toggle, &quit])?;
+            app.manage(TrayMenuItems { open: show.clone(), playback: playback_toggle.clone(), exit: quit.clone() });
+
+            TrayIconBuilder::new()
+                .icon(tauri::include_image!("icons/32x32.png"))
+                .tooltip("AIO Screen Studio")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "show" => show_main(app),
+                    "quit" => app.exit(0),
+                    "playback" => {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let paused = app
+                                .state::<commands::AppState>()
+                                .playback
+                                .lock()
+                                .map(|state| state.paused)
+                                .unwrap_or(false);
+                            let pause = !paused;
+                            match playback::restore(&app, pause) {
+                                Ok(()) => {
+                                    if let Err(error) = refresh_tray_menu(&app) {
+                                        eprintln!("Tray label: {error}");
+                                    }
+                                }
+                                Err(error) => eprintln!("Playback: {error}"),
+                            }
+                        });
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    // Right-click belongs to the native context menu; it must
+                    // not bring the main window over that menu.
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                        show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+            diagnostics::record(app.handle(), "app.start", env!("CARGO_PKG_VERSION"));
+
+            let show_for_test = cfg!(debug_assertions);
+            if settings::load(app.handle()).start_minimised && !show_for_test {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = playback::startup(&handle) { eprintln!("Startup playback: {error}"); }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Close button minimizes to tray; Quit (tray menu) is the real exit.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if region_picker::active(window.app_handle()) {
+                    let _ = region_picker::end(window.app_handle());
+                    let _ = window.emit("region-picker-cancelled", ());
+                    api.prevent_close();
+                    return;
+                }
+                let _ = window.hide();
+                api.prevent_close();
+                let handle = window.app_handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(error) = playback::end_preview(&handle) { eprintln!("Restore playback: {error}"); }
+                });
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<commands::AppState>() {
+                commands::cleanup_on_exit(&state);
+            }
+        }
+    });
+}

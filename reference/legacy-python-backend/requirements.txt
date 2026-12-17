@@ -1,0 +1,6 @@
+pillow
+psutil
+numpy
+pyserial
+# Optional for audio capture:
+# soundcard

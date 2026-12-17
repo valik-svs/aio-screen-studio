@@ -1,0 +1,345 @@
+//! Tauri command layer: thin client to the daemon (device/stream/telemetry).
+//! The Tauri process holds no hardware state — every command forwards to the
+//! daemon over the local socket and returns the JSON response.
+
+use tauri::ipc::{InvokeBody, Request};
+use tauri::{Manager, State};
+
+use crate::client::DaemonClient;
+use crate::theme_store;
+
+#[derive(Default)]
+pub struct AppState {
+    pub client: DaemonClient,
+    pub playback: crate::playback::Playback,
+    pub audio: crate::audio::AudioCapture,
+}
+
+#[tauri::command]
+pub async fn apply_theme_frame(app: tauri::AppHandle, id: String, rgba: Vec<u8>) -> Result<(), String> {
+    let work_app = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || crate::playback::apply(&work_app, id, rgba))
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.is_ok() {
+        if let Err(error) = crate::refresh_tray_menu(&app) { eprintln!("Tray label: {error}"); }
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn preview_theme_frame(app: tauri::AppHandle, rgba: Vec<u8>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::playback::preview(&app, rgba)).await.map_err(|e| e.to_string())?
+}
+
+/// Same as `preview_theme_frame`, but the frame arrives as the raw request body.
+/// Animated media pushes ~12 frames a second, and a 409,600-byte JSON array per
+/// frame is far too heavy for that.
+#[tauri::command]
+pub async fn preview_theme_frame_raw(app: tauri::AppHandle, request: Request<'_>) -> Result<(), String> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected the frame as a raw request body".into());
+    };
+    // Off the main thread, like preview_theme_frame beside it. As a plain `fn`
+    // this ran on the UI thread, so every live frame blocked the editor while
+    // it took the playback lock and wrote 409,600 bytes to the daemon - and on
+    // the frame that starts the stream it also slept 150 ms there.
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::playback::preview(&app, bytes))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// One frame of the applied theme, as a raw body. Keeps an animated applied
+/// theme moving while the editor is not the one feeding the panel.
+#[tauri::command]
+pub async fn applied_theme_frame_raw(app: tauri::AppHandle, request: Request<'_>) -> Result<(), String> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected the frame as a raw request body".into());
+    };
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::playback::keep_alive(&app, bytes))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn end_theme_preview(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::playback::end_preview(&app)).await.map_err(|e| e.to_string())?
+}
+
+/// Blanks the panel, e.g. after the applied theme was deleted.
+#[tauri::command]
+pub async fn clear_screen(app: tauri::AppHandle) -> Result<(), String> {
+    let work_app = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || crate::playback::clear(&work_app))
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.is_ok() {
+        if let Err(error) = crate::refresh_tray_menu(&app) { eprintln!("Tray label: {error}"); }
+    }
+    result
+}
+
+#[tauri::command]
+pub fn applied_theme_id(state: State<AppState>) -> Option<String> {
+    state.playback.lock().ok()?.applied.as_ref().map(|frame| frame.theme_id.clone())
+}
+
+/// Best-effort: tell the daemon to release the device on app exit.
+pub fn cleanup_on_exit(state: &AppState) {
+    let _ = state.client.disconnect();
+}
+
+#[tauri::command]
+pub fn detect(state: State<AppState>) -> Result<Option<String>, String> {
+    let info = state.client.info()?;
+    Ok(info.get("port").and_then(|p| p.as_str()).map(String::from))
+}
+
+#[tauri::command]
+pub fn connect(state: State<AppState>, port: Option<String>) -> Result<serde_json::Value, String> {
+    state.client.connect_device(port.as_deref())
+}
+
+#[tauri::command]
+pub fn disconnect(state: State<AppState>) -> Result<(), String> {
+    state.client.disconnect().map(|_| ())
+}
+
+#[tauri::command]
+pub async fn info(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    // Socket waits and daemon startup must not block the desktop event loop.
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().client.info())
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn set_brightness(state: State<AppState>, value: u8) -> Result<u8, String> {
+    state.client.set_brightness(value)
+}
+
+#[tauri::command]
+pub fn start_stream(state: State<AppState>, fps: u32, bitrate: u32) -> Result<(), String> {
+    state.client.start_stream(fps, bitrate)
+}
+
+#[tauri::command]
+pub fn stop_stream(state: State<AppState>) -> Result<(), String> {
+    state.client.stop_stream()
+}
+
+/// Feed one RGBA8 frame (SIZE*SIZE*4 bytes) to the daemon. The frame arrives as
+/// the raw request body (a `Uint8Array` passed positionally from JS).
+#[tauri::command]
+pub fn stream_frame(state: State<AppState>, request: Request) -> Result<(), String> {
+    if let InvokeBody::Raw(bytes) = request.body() {
+        state.client.frame(bytes)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn force_keyframe(state: State<AppState>) -> Result<(), String> {
+    state.client.force_keyframe()
+}
+
+/// Stop the daemon service entirely (releases the device and exits).
+#[tauri::command]
+pub fn stop_daemon(state: State<AppState>) -> Result<(), String> {
+    state.client.shutdown_daemon()
+}
+
+/// Recent diagnostic events, oldest first. Support material, not telemetry:
+/// nothing leaves the machine unless the person sends the file themselves.
+#[tauri::command]
+pub fn read_diagnostics(app: tauri::AppHandle, lines: Option<usize>) -> Vec<String> {
+    crate::diagnostics::read(&app, lines.unwrap_or(200).min(2000))
+}
+
+/// Read the saved application settings, or sensible defaults on a fresh install.
+#[tauri::command]
+pub fn get_settings(app: tauri::AppHandle) -> crate::settings::Settings {
+    crate::settings::load(&app)
+}
+
+/// Save the settings and keep the Windows startup entry in step with them.
+#[tauri::command]
+pub fn save_settings(
+    app: tauri::AppHandle,
+    settings: crate::settings::Settings,
+) -> Result<crate::settings::Settings, String> {
+    let saved = crate::settings::save(&app, settings)?;
+    if let Err(error) = crate::refresh_tray_menu(&app) { eprintln!("Tray language: {error}"); }
+    Ok(saved)
+}
+
+/// The rectangle covering every monitor, so a region can be picked anywhere.
+#[tauri::command]
+pub fn screen_bounds() -> crate::capture::ScreenBounds {
+    crate::capture::screen_bounds()
+}
+
+/// Hide the editor before taking a picker still, so it never selects itself.
+#[tauri::command]
+pub async fn begin_region_picker(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::region_picker::begin(&app))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn show_region_picker(app: tauri::AppHandle) -> Result<(), String> {
+    crate::region_picker::show(&app)
+}
+
+#[tauri::command]
+pub fn end_region_picker(app: tauri::AppHandle) -> Result<(), String> {
+    crate::region_picker::end(&app)
+}
+
+/// Open, visible windows the capture layer can mirror.
+#[tauri::command]
+pub fn list_capture_windows() -> Vec<crate::capture::WindowInfo> {
+    crate::capture::list_windows()
+}
+
+/// One captured frame. The pixels come back as a raw response body: a JSON
+/// array of a few hundred thousand numbers per frame would never keep up.
+#[tauri::command]
+pub fn capture_source_frame(
+    request: crate::capture::CaptureRequest,
+) -> Result<tauri::ipc::Response, String> {
+    let frame = crate::capture::capture(&request)?;
+    // Two little-endian u32 of size, then RGBA rows.
+    let mut payload = Vec::with_capacity(frame.rgba.len() + 8);
+    payload.extend_from_slice(&frame.width.to_le_bytes());
+    payload.extend_from_slice(&frame.height.to_le_bytes());
+    payload.extend_from_slice(&frame.rgba);
+    Ok(tauri::ipc::Response::new(payload))
+}
+
+/// System audio level for audio-reactive layers. The first call starts the
+/// capture thread; later calls just read the newest values.
+#[tauri::command]
+pub fn get_audio_level(state: State<AppState>) -> crate::audio::AudioLevel {
+    state.audio.ensure_started()
+}
+
+/// Fetch the daemon's aggregated telemetry snapshot (real CPU/GPU values).
+#[tauri::command]
+pub fn get_telemetry(state: State<AppState>) -> Result<serde_json::Value, String> {
+    state.client.get_telemetry()
+}
+
+/// Push the metric -> source mapping the frontend configured.
+#[tauri::command]
+pub fn set_telemetry_config(
+    state: State<AppState>,
+    config: serde_json::Value,
+) -> Result<(), String> {
+    state.client.set_telemetry_config(&config)
+}
+
+/// List locally saved editable themes. This never contacts the LCD daemon.
+#[tauri::command]
+pub fn list_themes(app: tauri::AppHandle) -> Result<Vec<theme_store::ThemeSummary>, String> {
+    theme_store::list(&app)
+}
+
+/// Create one empty ThemeDocument v1 in the application's user-data directory.
+/// This creates no layers, assets, LCD stream or daemon activity.
+#[tauri::command]
+pub fn create_empty_theme(
+    app: tauri::AppHandle,
+    name: Option<String>,
+) -> Result<theme_store::ThemeDocument, String> {
+    theme_store::create_empty(&app, name)
+}
+
+/// Load one locally saved ThemeDocument v1. This is strictly read-only and
+/// never contacts the LCD daemon.
+#[tauri::command]
+pub fn load_theme(app: tauri::AppHandle, id: String) -> Result<theme_store::ThemeDocument, String> {
+    theme_store::load(&app, &id)
+}
+
+/// Atomically replace one existing local ThemeDocument v1. The LCD daemon is
+/// deliberately not contacted; rendering belongs to a later Apply stage.
+#[tauri::command]
+pub fn save_theme(
+    app: tauri::AppHandle,
+    document: theme_store::ThemeDocument,
+) -> Result<theme_store::ThemeDocument, String> {
+    theme_store::save(&app, document)
+}
+
+/// Duplicate one existing local theme into a new UUID directory. The daemon is
+/// not contacted and no LCD stream is changed.
+#[tauri::command]
+pub fn duplicate_theme(
+    app: tauri::AppHandle,
+    id: String,
+    name: Option<String>,
+) -> Result<theme_store::ThemeDocument, String> {
+    theme_store::duplicate(&app, &id, name)
+}
+
+/// Permanently delete one local theme after a frontend confirmation dialog.
+/// The caller must pass confirmed: true only after the user explicitly agrees.
+#[tauri::command]
+pub fn delete_theme(app: tauri::AppHandle, id: String, confirmed: bool) -> Result<(), String> {
+    theme_store::delete(&app, &id, confirmed)
+}
+
+/// Save an imported media asset directly into the theme's local storage directory.
+#[tauri::command]
+pub fn save_theme_asset(
+    app: tauri::AppHandle,
+    theme_id: String,
+    asset_id: String,
+    kind: String,
+    ext: String,
+    bytes: Vec<u8>,
+) -> Result<theme_store::ThemeAsset, String> {
+    theme_store::save_asset(&app, &theme_id, &asset_id, &kind, &ext, &bytes)
+}
+
+/// A cached picture of a layer that cannot change, or null when there is none.
+#[tauri::command]
+pub fn read_baked_layer(
+    app: tauri::AppHandle,
+    theme_id: String,
+    key: String,
+) -> Result<Option<Vec<u8>>, String> {
+    theme_store::read_bake(&app, &theme_id, &key)
+}
+
+/// Stores a baked layer, dropping whatever was cached for that layer before.
+#[tauri::command]
+pub fn write_baked_layer(
+    app: tauri::AppHandle,
+    theme_id: String,
+    layer_id: String,
+    key: String,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    theme_store::write_bake(&app, &theme_id, &layer_id, &key, &bytes)
+}
+
+/// Throws away every cached layer picture for a theme.
+#[tauri::command]
+pub fn clear_baked_layers(app: tauri::AppHandle, theme_id: String) -> Result<(), String> {
+    theme_store::clear_bakes(&app, &theme_id)
+}
+
+/// Read an asset file from the theme's local storage directory.
+#[tauri::command]
+pub fn read_theme_asset(
+    app: tauri::AppHandle,
+    theme_id: String,
+    asset_path: String,
+) -> Result<Vec<u8>, String> {
+    theme_store::read_asset(&app, &theme_id, &asset_path)
+}

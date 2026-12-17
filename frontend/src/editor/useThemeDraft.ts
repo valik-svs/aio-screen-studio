@@ -1,0 +1,387 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createAnimationLayer,
+  createCaptureLayer,
+  createCorrectionLayer,
+  createMaskLayer,
+  createMediaLayer,
+  createMetricsLayer,
+  createTextLayer,
+  nextLayerNumber,
+  nextMediaLayerNumber,
+  nextMetricsLayerNumber,
+  nextTextLayerNumber,
+  type LayerType,
+  type ThemeDocument,
+  type ThemeLayer,
+} from "../themeDocument";
+import { forgetLayerClock } from "../playbackClock";
+
+/**
+ * The document being edited, kept in memory.
+ *
+ * Every control writes here straight away, so the canvas and the live display
+ * follow the hand immediately; only Save puts it on disk. Undo and redo walk
+ * this draft, so they no longer touch the disk either.
+ */
+export interface ThemeDraft {
+  document: ThemeDocument | null;
+  dirty: boolean;
+  saving: boolean;
+  error: string | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  update: (next: ThemeDocument) => void;
+  patchLayer: (layerId: string, patch: Partial<ThemeLayer>) => void;
+  patchTransform: (layerId: string, patch: Partial<ThemeLayer["transform"]>) => void;
+  patchContent: (layerId: string, patch: Record<string, unknown>) => void;
+  addLayer: (type?: LayerType) => string | null;
+  changeLayerType: (layerId: string, type: LayerType) => void;
+  duplicateLayer: (layerId: string) => string | null;
+  removeLayer: (layerId: string) => void;
+  moveLayer: (layerId: string, direction: -1 | 1) => void;
+  reorderLayer: (sourceId: string, targetId: string) => void;
+  rename: (name: string) => void;
+  undo: () => void;
+  redo: () => void;
+  save: () => Promise<boolean>;
+  discard: () => void;
+}
+
+/** Content a layer starts with when its type is chosen or changed. */
+export function defaultContentFor(type: LayerType): Record<string, unknown> {
+  switch (type) {
+    case "text":
+      return { text: "Text", fontSize: 28, fontFamily: "Segoe UI, sans-serif", color: "#ffffff", align: "center" };
+    case "media":
+      return { assetId: "", assetPath: "", kind: "image", loop: true, speed: 1 };
+    case "metrics":
+      return {
+        metric: "cpu_usage",
+        style: "circular",
+        min: 0,
+        max: 100,
+        color: "#5b8cff",
+        track: "#1d2430",
+        thickness: 14,
+        showValue: true,
+      };
+    case "mask":
+      return { source: null, shape: "circle", radius: 0.5, softness: 0.15, scope: "below-all", invert: false };
+    case "correction":
+      return { brightness: 1, contrast: 1, saturation: 1, hue: 0, scope: "below-all" };
+    case "animation":
+      return { preset: "matrix", color: "#57d98a", density: 0.6, speed: 1, scale: 1, direction: "forward", audioSource: "none", reaction: "volume", audioSensitivity: 1 };
+    case "capture":
+      return { source: null, windowId: "", windowTitle: "", x: 0, y: 0, width: 240, height: 240, fps: 5 };
+  }
+}
+
+function newLayer(type: LayerType, layers: ThemeLayer[]): ThemeLayer {
+  const id = crypto.randomUUID();
+  let template: ThemeLayer;
+  switch (type) {
+    case "text": template = createTextLayer(id, nextTextLayerNumber(layers)); break;
+    case "media": template = createMediaLayer(id, nextMediaLayerNumber(layers), "", ""); break;
+    case "metrics": template = createMetricsLayer(id, nextMetricsLayerNumber(layers)); break;
+    case "mask": template = createMaskLayer(id, nextLayerNumber(layers, "mask", "Mask")); break;
+    case "correction": template = createCorrectionLayer(id, nextLayerNumber(layers, "correction", "Correction")); break;
+    case "animation": template = createAnimationLayer(id, nextLayerNumber(layers, "animation", "Animation")); break;
+    case "capture": template = createCaptureLayer(id, nextLayerNumber(layers, "capture", "Capture")); break;
+  }
+  // Keep the text entry where people already expect it; only the other layer
+  // types needed their own geometry instead of inheriting this wide text box.
+  const transform = type === "text"
+    ? { ...template.transform, x: 20, y: 120, width: 280, height: 80 }
+    : template.transform;
+  return { ...template, transform, content: defaultContentFor(type) };
+}
+
+export function useThemeDraft(
+  saved: ThemeDocument | null,
+  persist: (document: ThemeDocument) => Promise<ThemeDocument | null>
+): ThemeDraft {
+  const [document, setDocument] = useState<ThemeDocument | null>(saved);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [past, setPast] = useState<ThemeDocument[]>([]);
+  const [future, setFuture] = useState<ThemeDocument[]>([]);
+  const loadedId = useRef<string | null>(saved?.id ?? null);
+
+  /**
+   * The draft and its history, mirrored outside React state.
+   *
+   * These used to be written from inside `setDocument` updaters. An updater has
+   * to be pure — React calls it more than once on purpose in development to
+   * catch exactly this — so every edit was recorded twice and the first undo
+   * restored a duplicate of the state already on screen, which looked like undo
+   * doing nothing at all.
+   */
+  const documentRef = useRef<ThemeDocument | null>(saved);
+  const pastRef = useRef<ThemeDocument[]>([]);
+  const futureRef = useRef<ThemeDocument[]>([]);
+
+  const applyDocument = useCallback((next: ThemeDocument | null) => {
+    documentRef.current = next;
+    setDocument(next);
+  }, []);
+
+  const rememberPast = useCallback((entry: ThemeDocument | null) => {
+    if (!entry) return;
+    pastRef.current = [...pastRef.current, entry].slice(-60);
+    setPast(pastRef.current);
+    futureRef.current = [];
+    setFuture(futureRef.current);
+  }, []);
+
+  // A different theme replaces the draft; a reload of the same theme must not
+  // throw away edits the person has not saved yet.
+  useEffect(() => {
+    if (!saved) {
+      documentRef.current = null;
+      setDocument(null);
+      loadedId.current = null;
+      return;
+    }
+    if (loadedId.current === saved.id) return;
+    loadedId.current = saved.id;
+    documentRef.current = saved;
+    setDocument(saved);
+    setDirty(false);
+    pastRef.current = [];
+    futureRef.current = [];
+    setPast([]);
+    setFuture([]);
+    setError(null);
+  }, [saved]);
+
+  const commit = useCallback(
+    (next: ThemeDocument) => {
+      rememberPast(documentRef.current);
+      applyDocument(next);
+      setDirty(true);
+    },
+    [applyDocument, rememberPast]
+  );
+
+  const withLayers = useCallback(
+    (change: (layers: ThemeLayer[]) => ThemeLayer[]) => {
+      const current = documentRef.current;
+      if (!current) return;
+      rememberPast(current);
+      applyDocument({ ...current, layers: change(current.layers) });
+      setDirty(true);
+    },
+    [applyDocument, rememberPast]
+  );
+
+  const patchLayer = useCallback(
+    (layerId: string, patch: Partial<ThemeLayer>) => {
+      withLayers((layers) => layers.map((layer) => (layer.id === layerId ? { ...layer, ...patch } : layer)));
+    },
+    [withLayers]
+  );
+
+  const patchTransform = useCallback(
+    (layerId: string, patch: Partial<ThemeLayer["transform"]>) => {
+      withLayers((layers) =>
+        layers.map((layer) =>
+          layer.id === layerId ? { ...layer, transform: { ...layer.transform, ...patch } } : layer
+        )
+      );
+    },
+    [withLayers]
+  );
+
+  const patchContent = useCallback(
+    (layerId: string, patch: Record<string, unknown>) => {
+      withLayers((layers) =>
+        layers.map((layer) =>
+          layer.id === layerId ? { ...layer, content: { ...layer.content, ...patch } } : layer
+        )
+      );
+    },
+    [withLayers]
+  );
+
+  const addLayer = useCallback(
+    (type?: LayerType): string | null => {
+      if (!document) return null;
+      const layer = newLayer(type ?? "text", document.layers);
+      withLayers((layers) => [...layers, layer]);
+      return layer.id;
+    },
+    [document, withLayers]
+  );
+
+  const changeLayerType = useCallback(
+    (layerId: string, type: LayerType) => {
+      withLayers((layers) =>
+        layers.map((layer) =>
+          layer.id === layerId
+            ? { ...layer, type, transform: newLayer(type, layers).transform, content: defaultContentFor(type) }
+            : layer
+        )
+      );
+    },
+    [withLayers]
+  );
+
+  const duplicateLayer = useCallback(
+    (layerId: string): string | null => {
+      if (!document) return null;
+      const source = document.layers.find((layer) => layer.id === layerId);
+      if (!source) return null;
+      const copy: ThemeLayer = {
+        ...source,
+        id: crypto.randomUUID(),
+        name: `${source.name} copy`,
+        transform: { ...source.transform },
+        content: { ...source.content },
+      };
+      withLayers((layers) => {
+        const index = layers.findIndex((layer) => layer.id === layerId);
+        const next = [...layers];
+        next.splice(index + 1, 0, copy);
+        return next;
+      });
+      return copy.id;
+    },
+    [document, withLayers]
+  );
+
+  const removeLayer = useCallback(
+    (layerId: string) => {
+      forgetLayerClock(layerId);
+      withLayers((layers) => layers.filter((layer) => layer.id !== layerId));
+    },
+    [withLayers]
+  );
+
+  const moveLayer = useCallback(
+    (layerId: string, direction: -1 | 1) => {
+      withLayers((layers) => {
+        const index = layers.findIndex((layer) => layer.id === layerId);
+        const target = index + direction;
+        if (index < 0 || target < 0 || target >= layers.length) return layers;
+        const next = [...layers];
+        const [moved] = next.splice(index, 1);
+        next.splice(target, 0, moved);
+        return next;
+      });
+    },
+    [withLayers]
+  );
+
+  const reorderLayer = useCallback(
+    (sourceId: string, targetId: string) => {
+      if (sourceId === targetId) return;
+      withLayers((layers) => {
+        const from = layers.findIndex((layer) => layer.id === sourceId);
+        const to = layers.findIndex((layer) => layer.id === targetId);
+        if (from < 0 || to < 0) return layers;
+        const next = [...layers];
+        const [moved] = next.splice(from, 1);
+        next.splice(to, 0, moved);
+        return next;
+      });
+    },
+    [withLayers]
+  );
+
+  const rename = useCallback(
+    (name: string) => {
+      const current = documentRef.current;
+      if (!current) return;
+      applyDocument({ ...current, name });
+      setDirty(true);
+    },
+    [applyDocument]
+  );
+
+  const undo = useCallback(() => {
+    const history = pastRef.current;
+    if (history.length === 0) return;
+    const previous = history[history.length - 1];
+    const current = documentRef.current;
+    pastRef.current = history.slice(0, -1);
+    setPast(pastRef.current);
+    if (current) {
+      futureRef.current = [...futureRef.current, current].slice(-60);
+      setFuture(futureRef.current);
+    }
+    applyDocument(previous);
+    setDirty(true);
+  }, [applyDocument]);
+
+  const redo = useCallback(() => {
+    const forward = futureRef.current;
+    if (forward.length === 0) return;
+    const next = forward[forward.length - 1];
+    const current = documentRef.current;
+    futureRef.current = forward.slice(0, -1);
+    setFuture(futureRef.current);
+    if (current) {
+      pastRef.current = [...pastRef.current, current].slice(-60);
+      setPast(pastRef.current);
+    }
+    applyDocument(next);
+    setDirty(true);
+  }, [applyDocument]);
+
+  const save = useCallback(async () => {
+    if (!document) return false;
+    setSaving(true);
+    setError(null);
+    try {
+      const stored = await persist(document);
+      if (!stored) {
+        setError("The theme could not be saved.");
+        return false;
+      }
+      loadedId.current = stored.id;
+      documentRef.current = stored;
+      setDocument(stored);
+      setDirty(false);
+      return true;
+    } finally {
+      setSaving(false);
+    }
+  }, [document, persist]);
+
+  const discard = useCallback(() => {
+    if (!saved) return;
+    documentRef.current = saved;
+    setDocument(saved);
+    setDirty(false);
+    pastRef.current = [];
+    futureRef.current = [];
+    setPast([]);
+    setFuture([]);
+  }, [saved]);
+
+  return {
+    document,
+    dirty,
+    saving,
+    error,
+    canUndo: past.length > 0,
+    canRedo: future.length > 0,
+    update: commit,
+    patchLayer,
+    patchTransform,
+    patchContent,
+    addLayer,
+    changeLayerType,
+    duplicateLayer,
+    removeLayer,
+    moveLayer,
+    reorderLayer,
+    rename,
+    undo,
+    redo,
+    save,
+    discard,
+  };
+}

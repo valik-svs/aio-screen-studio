@@ -1,0 +1,153 @@
+import { useEffect, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+/**
+ * Metrics the daemon actually reports. RAM is deliberately absent: the shipped
+ * daemon's `TelemetrySnapshot` has no memory field, so a RAM widget could only
+ * show an invented value.
+ */
+export type MetricKey =
+  | "cpu_usage"
+  | "cpu_freq"
+  | "cpu_temp"
+  | "gpu_usage"
+  | "gpu_freq"
+  | "gpu_temp"
+  | "gpu_power";
+
+export interface MetricDefinition {
+  key: MetricKey;
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+  /** Daemon group, used to decide whether the whole source is missing. */
+  group: "cpu" | "gpu";
+}
+
+export const METRIC_DEFINITIONS: MetricDefinition[] = [
+  { key: "cpu_usage", label: "CPU load", unit: "%", min: 0, max: 100, group: "cpu" },
+  { key: "cpu_freq", label: "CPU frequency", unit: "MHz", min: 0, max: 6000, group: "cpu" },
+  { key: "cpu_temp", label: "CPU temperature", unit: "°C", min: 0, max: 100, group: "cpu" },
+  { key: "gpu_usage", label: "GPU load", unit: "%", min: 0, max: 100, group: "gpu" },
+  { key: "gpu_freq", label: "GPU frequency", unit: "MHz", min: 0, max: 3000, group: "gpu" },
+  { key: "gpu_temp", label: "GPU temperature", unit: "°C", min: 0, max: 100, group: "gpu" },
+  { key: "gpu_power", label: "GPU power", unit: "W", min: 0, max: 500, group: "gpu" },
+];
+
+export function metricDefinition(key: string): MetricDefinition {
+  return METRIC_DEFINITIONS.find((metric) => metric.key === key) ?? METRIC_DEFINITIONS[0];
+}
+
+export interface TelemetrySnapshot {
+  cpu_usage: number;
+  cpu_freq: number;
+  cpu_temp: number;
+  gpu_usage: number;
+  gpu_freq: number;
+  gpu_temp: number;
+  gpu_power: number;
+  active_app: string;
+  app_category: string;
+}
+
+/**
+ * The daemon reports an unavailable sensor as `0`, so a whole group reading
+ * exactly zero is treated as "no source" rather than as a real measurement.
+ * `cpu_temp` has no standard Windows source and defaults to a manual 0.
+ */
+export function metricValue(snapshot: TelemetrySnapshot | null, key: MetricKey): number | null {
+  if (!snapshot) return null;
+  if (key === "cpu_temp") return snapshot.cpu_temp > 0 ? snapshot.cpu_temp : null;
+  if (metricDefinition(key).group === "gpu") {
+    const groupSilent =
+      snapshot.gpu_usage === 0 && snapshot.gpu_freq === 0 && snapshot.gpu_temp === 0 && snapshot.gpu_power === 0;
+    if (groupSilent) return null;
+  }
+  const value = snapshot[key];
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Latest snapshot shared with the synchronous frame renderer, which cannot await
+ * an IPC round trip while painting a frame.
+ */
+let latest: TelemetrySnapshot | null = null;
+
+export function getLatestTelemetry(): TelemetrySnapshot | null {
+  return latest;
+}
+
+/** Recent samples per metric, oldest first. Only the frontend keeps them. */
+const history = new Map<MetricKey, (number | null)[]>();
+
+/** One sample a second for two minutes is plenty for a 320 px wide widget. */
+export const METRIC_HISTORY_LENGTH = 120;
+
+export function setLatestTelemetry(snapshot: TelemetrySnapshot | null): void {
+  latest = snapshot;
+  for (const definition of METRIC_DEFINITIONS) {
+    const samples = history.get(definition.key) ?? [];
+    samples.push(metricValue(snapshot, definition.key));
+    if (samples.length > METRIC_HISTORY_LENGTH) samples.splice(0, samples.length - METRIC_HISTORY_LENGTH);
+    history.set(definition.key, samples);
+  }
+}
+
+/** History for one metric, oldest first; empty until the first poll lands. */
+export function metricHistory(key: MetricKey): (number | null)[] {
+  return history.get(key) ?? [];
+}
+
+function parseSnapshot(value: unknown): TelemetrySnapshot | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const numeric = (key: string) => (typeof raw[key] === "number" ? (raw[key] as number) : 0);
+  return {
+    cpu_usage: numeric("cpu_usage"),
+    cpu_freq: numeric("cpu_freq"),
+    cpu_temp: numeric("cpu_temp"),
+    gpu_usage: numeric("gpu_usage"),
+    gpu_freq: numeric("gpu_freq"),
+    gpu_temp: numeric("gpu_temp"),
+    gpu_power: numeric("gpu_power"),
+    active_app: typeof raw.active_app === "string" ? raw.active_app : "",
+    app_category: typeof raw.app_category === "string" ? raw.app_category : "idle",
+  };
+}
+
+/**
+ * Polls the daemon once per second while `active`. An unreachable daemon keeps
+ * the snapshot at `null`, which widgets show as a calm `No data` state.
+ */
+export function useTelemetry(active: boolean): TelemetrySnapshot | null {
+  const [snapshot, setSnapshot] = useState<TelemetrySnapshot | null>(() => getLatestTelemetry());
+
+  useEffect(() => {
+    if (!active || !isTauri()) return;
+    let cancelled = false;
+
+    const poll = async () => {
+      try {
+        const value = await invoke<unknown>("get_telemetry");
+        if (cancelled) return;
+        const parsed = parseSnapshot(value);
+        setLatestTelemetry(parsed);
+        setSnapshot(parsed);
+      } catch {
+        if (cancelled) return;
+        setLatestTelemetry(null);
+        setSnapshot(null);
+      }
+    };
+
+    void poll();
+    const interval = setInterval(() => void poll(), 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [active]);
+
+  return snapshot;
+}

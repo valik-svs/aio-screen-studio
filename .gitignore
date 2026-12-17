@@ -1,0 +1,41 @@
+# JavaScript
+node_modules/
+.pnpm-store/
+dist/
+.vite/
+.cache/
+
+# Rust build output. CI builds the daemon from source.
+src-tauri/target/
+daemon/target/
+
+# Portable FFmpeg: too large for git. CI fetches it from the `deps` release;
+# tools/pack-ffmpeg.ps1 makes that zip.
+tools/ffmpeg/
+ffmpeg-*-win64.zip
+
+# Installers are build output: 38 MB each, rebuilt by `npm run app:build`, and
+# a new one every version would bloat the history for nothing.
+*-setup.exe
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# User-generated content and caches
+themes/
+cache/
+exports/
+
+# Local configuration and logs
+.env
+.env.*
+*.log
+
+# Windows folder metadata
+desktop.ini
+Thumbs.db
+
+# Local Claude Code preview config
+.claude/

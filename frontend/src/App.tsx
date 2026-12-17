@@ -1,0 +1,634 @@
+import { useEffect, useRef, useState } from "react";
+import { Copy, Pencil, Plus, Settings, Trash2, X } from "lucide-react";
+import { useDeviceStatus } from "./useDeviceStatus";
+import { useThemes } from "./useThemes";
+import { useSettings } from "./useSettings";
+import { setLanguage, t } from "./i18n";
+import { EditorView } from "./editor/EditorView";
+import { LIVE_FPS, startLiveClock, stopLiveClock, subscribeLiveClock } from "./liveClock";
+import { useTelemetry } from "./telemetry";
+import { hasMetricVariables } from "./textVariables";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { ThemeDocument } from "./themeDocument";
+
+export function App() {
+  const status = useDeviceStatus();
+  const {
+    settings: appSettings,
+    update: updateSettings,
+    saving: savingSettings,
+    error: settingsError,
+  } = useSettings();
+  // Applied during render so every child translates with the chosen language.
+  setLanguage(appSettings.language);
+
+  const themeStore = useThemes();
+  const settingsDialog = useRef<HTMLDialogElement>(null);
+  const deleteThemeDialog = useRef<HTMLDialogElement>(null);
+  const leaveDialog = useRef<HTMLDialogElement>(null);
+  const pendingLeave = useRef<(() => void) | null>(null);
+
+  const [selectedThemeId, setSelectedThemeId] = useState<string | null>(null);
+  const [workspace, setWorkspace] = useState<"themes" | "editor">("themes");
+  const [irlActive, setIrlActive] = useState(false);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [deletingTheme, setDeletingTheme] = useState<{ id: string; name: string } | null>(null);
+  // The slider's own value while it is being dragged, so the panel follows the
+  // handle without a settings write on every step.
+  const [brightnessDraft, setBrightnessDraft] = useState(appSettings.brightness);
+
+  useEffect(() => setBrightnessDraft(appSettings.brightness), [appSettings.brightness]);
+
+  // The device forgets its brightness: the daemon sets 255 whenever it opens the
+  // port. Push the stored value back whenever a panel turns up.
+  useEffect(() => {
+    if (!isTauri() || status !== "Screen connected") return;
+    void invoke("set_brightness", { value: appSettings.brightness }).catch(() => {});
+  }, [status, appSettings.brightness]);
+
+  useEffect(() => {
+    if (selectedThemeId) void themeStore.loadTheme(selectedThemeId);
+  }, [selectedThemeId]);
+
+  // Leaving the editor stops the live preview, so the display keeps what was applied.
+  /**
+   * Keeps an applied theme moving.
+   *
+   * Applying writes one picture to the panel, which is all a still theme needs.
+   * Anything that changes over time — an animation, a clock, a metric — stayed
+   * frozen once the editor was closed, because nothing was drawing it. This
+   * loop draws it, on the same clock the editor uses, and stands down whenever
+   * the editor is mirroring so the two never talk over each other.
+   */
+  // The document this loop is drawing, kept so the telemetry poll below can see
+  // whether it asks for a sensor.
+  const [appliedDocument, setAppliedDocument] = useState<ThemeDocument | null>(null);
+
+  // Without this the editor was the only thing polling sensors, so an applied
+  // theme with a metric or a {CPU_TEMP} in its text drew "No data" on the panel
+  // the moment the editor was closed.
+  useTelemetry(
+    !irlActive &&
+      (appliedDocument?.layers ?? []).some(
+        (layer) =>
+          layer.visible &&
+          (layer.type === "metrics" ||
+            (layer.type === "text" && hasMetricVariables(String(layer.content.text ?? ""))))
+      )
+  );
+
+  useEffect(() => {
+    const id = themeStore.appliedThemeId;
+    const edited = themeStore.selectedTheme;
+    if (!isTauri() || !id || irlActive) {
+      setAppliedDocument(null);
+      return;
+    }
+    let cancelled = false;
+    let sending = false;
+    let unsubscribe: (() => void) | null = null;
+
+    void (async () => {
+      // The open theme is the fresher copy of the same document while it is
+      // being edited: reading only from disk meant this loop kept pushing the
+      // version from before the last save, over anything Apply had just sent.
+      let applied: ThemeDocument;
+      if (edited && edited.id === id) {
+        applied = edited;
+      } else {
+        try {
+          applied = await invoke<ThemeDocument>("load_theme", { id });
+        } catch {
+          return; // the theme is gone; the panel is blanked by the delete itself
+        }
+      }
+      if (cancelled) return;
+      setAppliedDocument(applied);
+      startLiveClock(LIVE_FPS);
+      unsubscribe = subscribeLiveClock((timestamp) => {
+        if (cancelled || sending) return;
+        sending = true;
+        void themeStore
+          .sendAppliedFrame(applied, appSettings.displayRotation, timestamp)
+          .finally(() => {
+            sending = false;
+          });
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+      stopLiveClock();
+    };
+    // selectedTheme is a dependency on purpose: saving the open theme replaces
+    // it, which restarts this loop with the document that was just saved.
+  }, [themeStore.appliedThemeId, themeStore.selectedTheme, irlActive, appSettings.displayRotation]);
+
+  useEffect(() => {
+    if (workspace !== "editor" && irlActive) {
+      setIrlActive(false);
+      void themeStore.stopIrlPreview();
+    }
+  }, [workspace, irlActive]);
+
+  /** Unsaved work is worth one question, never a silent loss. */
+  function leaveEditor(action: () => void) {
+    if (workspace === "editor" && editorDirty) {
+      pendingLeave.current = action;
+      leaveDialog.current?.showModal();
+      return;
+    }
+    action();
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="wordmark">
+          AIO <span>{t("Screen Studio")}</span>
+        </div>
+        <nav className="segments" aria-label="Workspace">
+          <button
+            type="button"
+            aria-current={workspace === "themes" ? "page" : undefined}
+            onClick={() => leaveEditor(() => setWorkspace("themes"))}
+          >
+            {t("Themes")}
+          </button>
+          <button
+            type="button"
+            aria-current={workspace === "editor" ? "page" : undefined}
+            disabled={!themeStore.selectedTheme}
+            title={t("Select a theme to open Layer Editor")}
+            onClick={() => setWorkspace("editor")}
+          >
+            {t("Layer Editor")}
+          </button>
+        </nav>
+        <div className="topbar-right">
+          <span className="device-pill" role="status" aria-live="polite">
+            <span className="status-dot" data-connected={status === "Screen connected"} />
+            {t(status)}
+          </span>
+          <button
+            className="icon-button"
+            type="button"
+            aria-label={t("Settings")}
+            title={t("Settings")}
+            onClick={() => settingsDialog.current?.showModal()}
+          >
+            <Settings size={19} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      <main id="main-content">
+        {workspace === "themes" ? (
+          <section className="themes-view" aria-labelledby="themes-title">
+            <div className="themes-heading">
+              <div>
+                <h1 id="themes-title">{t("Themes")}</h1>
+                <p>{t("Your saved screen compositions.")}</p>
+              </div>
+              {themeStore.themes.length > 0 && <button
+                className="primary-button"
+                type="button"
+                disabled={themeStore.loading || themeStore.creating}
+                onClick={() => void themeStore.createEmptyTheme()}
+              >
+                <Plus size={17} aria-hidden="true" />
+                {themeStore.creating ? t("Creating…") : t("New theme")}
+              </button>}
+            </div>
+
+            {themeStore.loading && <p className="themes-message">{t("Loading themes…")}</p>}
+
+            {themeStore.error && (
+              <div className="themes-message themes-error" role="alert">
+                <p>{t(themeStore.error)}</p>
+                <button className="text-button" type="button" onClick={() => void themeStore.loadThemes()}>
+                  {t("Try again")}
+                </button>
+              </div>
+            )}
+
+            {!themeStore.loading && !themeStore.error && themeStore.themes.length === 0 && (
+              <div className="empty-state">
+                <h2>{t("Your screen starts here.")}</h2>
+                <p>{t("Create an empty theme to begin building a composition.")}</p>
+                <button
+                  className="primary-button"
+                  type="button"
+                  disabled={themeStore.creating}
+                  onClick={() => void themeStore.createEmptyTheme()}
+                >
+                  <Plus size={17} aria-hidden="true" />
+                  {themeStore.creating ? t("Creating…") : t("New theme")}
+                </button>
+                <button
+                  className="text-button restore-defaults-button"
+                  type="button"
+                  disabled={themeStore.restoringDefaults}
+                  onClick={() => void themeStore.restoreDefaultThemes()}
+                >
+                  {themeStore.restoringDefaults ? t("Restoring…") : t("Restore the five starter themes")}
+                </button>
+              </div>
+            )}
+
+            {themeStore.themes.length > 0 && (
+              <div className="theme-grid" aria-label={t("Themes")}>
+                {themeStore.themes.map((theme) => {
+                  const isApplied = themeStore.appliedThemeId === theme.id;
+                  const thumb = themeStore.thumbnails[theme.id];
+                  return (
+                    <article
+                      className="theme-card"
+                      key={theme.id}
+                      data-selected={selectedThemeId === theme.id}
+                      data-applied={isApplied}
+                    >
+                      <button
+                        className="theme-card-select"
+                        type="button"
+                        aria-pressed={selectedThemeId === theme.id}
+                        onClick={() => leaveEditor(() => setSelectedThemeId(theme.id))}
+                        onDoubleClick={() =>
+                          leaveEditor(() => {
+                            setSelectedThemeId(theme.id);
+                            setWorkspace("editor");
+                          })
+                        }
+                      >
+                        <div className="theme-preview" aria-hidden="true">
+                          {thumb ? <img src={thumb} alt="" className="theme-card-thumb" /> : <span />}
+                        </div>
+                        <h2>{theme.name}</h2>
+                      </button>
+                      <div className="theme-card-actions">
+                        {isApplied ? (
+                          <span className="on-screen-badge">
+                            <span className="badge-dot" /> {t("On screen")}
+                          </span>
+                        ) : (
+                          <button
+                            className="text-button apply-btn"
+                            type="button"
+                            disabled={themeStore.catalogBusy || themeStore.applyingTheme}
+                            onClick={() => void themeStore.applyThemeById(theme.id)}
+                          >
+                            {t("Apply")}
+                          </button>
+                        )}
+                        <span className="card-actions-spacer" />
+                        <button
+                          className="icon-action"
+                          type="button"
+                          aria-label={`${t("Edit")} ${theme.name}`}
+                          title={t("Edit")}
+                          disabled={themeStore.catalogBusy}
+                          onClick={() =>
+                            leaveEditor(() => {
+                              setSelectedThemeId(theme.id);
+                              setWorkspace("editor");
+                            })
+                          }
+                        >
+                          <Pencil size={15} aria-hidden="true" />
+                        </button>
+                        <button
+                          className="icon-action"
+                          type="button"
+                          aria-label={`${t("Duplicate")} ${theme.name}`}
+                          title={t("Duplicate")}
+                          disabled={themeStore.catalogBusy}
+                          onClick={() => void themeStore.duplicateTheme(theme.id)}
+                        >
+                          <Copy size={15} aria-hidden="true" />
+                        </button>
+                        <button
+                          className="icon-action icon-action-danger"
+                          type="button"
+                          aria-label={`${t("Delete")} ${theme.name}`}
+                          title={t("Delete")}
+                          disabled={themeStore.catalogBusy}
+                          onClick={() => {
+                            setDeletingTheme(theme);
+                            deleteThemeDialog.current?.showModal();
+                          }}
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+
+            {themeStore.loadingSelectedTheme && <p className="themes-message">{t("Opening selected theme…")}</p>}
+            {themeStore.selectedThemeError && (
+              <p className="field-error" role="alert">
+                {themeStore.selectedThemeError}
+              </p>
+            )}
+          </section>
+        ) : themeStore.selectedTheme ? (
+          <EditorView
+            key={themeStore.selectedTheme.id}
+            saved={themeStore.selectedTheme}
+            applying={themeStore.applyingTheme}
+            irlActive={irlActive}
+            onPersist={themeStore.persistTheme}
+            onApply={(document) => themeStore.applyTheme(document, appSettings.displayRotation)}
+            onSendLive={(document, timestamp) => themeStore.sendIrlPreview(document, appSettings.displayRotation, timestamp)}
+            onIrlChange={(active) => {
+              setIrlActive(active);
+              if (!active) void themeStore.stopIrlPreview();
+            }}
+            onImportAsset={themeStore.importAsset}
+            onDraftChange={setEditorDirty}
+          />
+        ) : null}
+      </main>
+
+      <dialog ref={leaveDialog} aria-labelledby="leave-title">
+        <div className="dialog-content">
+          <h2 id="leave-title">{t("Leave without saving?")}</h2>
+          <p>{t("This theme has unsaved changes.")}</p>
+          <div className="confirm-actions">
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => {
+                pendingLeave.current = null;
+                leaveDialog.current?.close();
+              }}
+            >
+              {t("Cancel")}
+            </button>
+            <button
+              className="danger-solid-button"
+              type="button"
+              onClick={() => {
+                const action = pendingLeave.current;
+                pendingLeave.current = null;
+                setEditorDirty(false);
+                leaveDialog.current?.close();
+                action?.();
+              }}
+            >
+              {t("Don’t save")}
+            </button>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog ref={deleteThemeDialog} aria-labelledby="delete-theme-title">
+        <div className="dialog-content">
+          <div className="dialog-heading">
+            <h2 id="delete-theme-title">{t("Delete this theme?")}</h2>
+            <button
+              className="icon-button"
+              type="button"
+              aria-label={t("Cancel")}
+              onClick={() => deleteThemeDialog.current?.close()}
+            >
+              <X size={20} aria-hidden="true" />
+            </button>
+          </div>
+          <p>
+            <strong>{deletingTheme?.name}</strong>
+          </p>
+          <div className="confirm-actions">
+            <button className="secondary-button" type="button" onClick={() => deleteThemeDialog.current?.close()}>
+              {t("Cancel")}
+            </button>
+            <button
+              className="danger-solid-button"
+              type="button"
+              disabled={themeStore.catalogBusy}
+              onClick={async () => {
+                if (!deletingTheme) return;
+                const removed = await themeStore.deleteTheme(deletingTheme.id);
+                if (removed) {
+                  if (selectedThemeId === deletingTheme.id) {
+                    setSelectedThemeId(null);
+                    setWorkspace("themes");
+                  }
+                  setDeletingTheme(null);
+                  deleteThemeDialog.current?.close();
+                }
+              }}
+            >
+              {themeStore.catalogBusy ? t("Deleting…") : t("Delete permanently")}
+            </button>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog
+        ref={settingsDialog}
+        aria-labelledby="settings-title"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) settingsDialog.current?.close();
+        }}
+      >
+        <div className="dialog-content">
+          <div className="dialog-heading">
+            <h2 id="settings-title">{t("Settings")}</h2>
+            <button
+              className="icon-button"
+              type="button"
+              aria-label={t("Close settings")}
+              onClick={() => settingsDialog.current?.close()}
+            >
+              <X size={20} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="dialog-body">
+          <section className="settings-group">
+            <h3>{t("Startup")}</h3>
+            <div className="settings-row">
+              <label htmlFor="setting-autostart">{t("Start with Windows")}</label>
+              <button
+                id="setting-autostart"
+                type="button"
+                role="switch"
+                aria-checked={appSettings.autostart}
+                className={`switch${appSettings.autostart ? " switch-on" : ""}`}
+                disabled={savingSettings}
+                onClick={() => void updateSettings({ autostart: !appSettings.autostart })}
+              >
+                <span className="switch-knob" />
+              </button>
+            </div>
+            <div className="settings-row settings-row-nested">
+              <label htmlFor="setting-minimised">{t("Start minimised to tray")}</label>
+              <button
+                id="setting-minimised"
+                type="button"
+                role="switch"
+                aria-checked={appSettings.startMinimised}
+                className={`switch${appSettings.startMinimised ? " switch-on" : ""}`}
+                disabled={savingSettings || !appSettings.autostart}
+                onClick={() => void updateSettings({ startMinimised: !appSettings.startMinimised })}
+              >
+                <span className="switch-knob" />
+              </button>
+            </div>
+          </section>
+
+          <section className="settings-group">
+            <h3>{t("Language")}</h3>
+            <div className="segmented">
+              {(
+                [
+                  { value: "ru" as const, label: "Русский" },
+                  { value: "en" as const, label: "English" },
+                ]
+              ).map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={appSettings.language === option.value}
+                  disabled={savingSettings}
+                  onClick={() => void updateSettings({ language: option.value })}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section className="settings-group">
+            <h3>{t("Appearance")}</h3>
+            <div className="segmented">
+              {(["light", "dark", "system"] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={appSettings.appearance === option}
+                  disabled={savingSettings}
+                  onClick={() => void updateSettings({ appearance: option })}
+                >
+                  {t(option === "light" ? "Light" : option === "dark" ? "Dark" : "System")}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section className="settings-group">
+            <h3>{t("AIO display")}</h3>
+            {/* What the panel is doing right now, before the controls that
+                change it. It used to sit at the very bottom of the section,
+                under the brightness slider, where it read as a footnote. */}
+            <p className="muted device-state">
+              <span className="status-dot" data-connected={status === "Screen connected"} />
+              {t(status)}
+            </p>
+            <div className="settings-row">
+              <label htmlFor="setting-detect">{t("Detect display automatically")}</label>
+              <button
+                id="setting-detect"
+                type="button"
+                role="switch"
+                aria-checked={appSettings.deviceAutoDetect}
+                className={`switch${appSettings.deviceAutoDetect ? " switch-on" : ""}`}
+                disabled={savingSettings}
+                onClick={() => void updateSettings({ deviceAutoDetect: !appSettings.deviceAutoDetect })}
+              >
+                <span className="switch-knob" />
+              </button>
+            </div>
+            <div className="settings-row">
+              <span>{t("Display rotation")}</span>
+              <div className="segmented">
+                {([0, 90, 180, 270] as const).map((angle) => (
+                  <button
+                    key={angle}
+                    type="button"
+                    aria-pressed={appSettings.displayRotation === angle}
+                    disabled={savingSettings}
+                    onClick={() => void updateSettings({ displayRotation: angle })}
+                  >
+                    {angle}°
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="settings-row">
+              <span>{t("Panel brightness")}</span>
+              <div className="slider-row">
+                <input
+                  type="range"
+                  min={8}
+                  max={255}
+                  step={1}
+                  value={brightnessDraft}
+                  disabled={savingSettings}
+                  aria-label={t("Panel brightness")}
+                  onChange={(event) => {
+                    const value = Number(event.target.value);
+                    // The handle follows the draft, not the saved value: bound
+                    // to the saved one it could not move until the pointer was
+                    // released, which is the one moment it does not need to.
+                    // The panel is told at once so the change is felt while
+                    // dragging; settings are written on release, to keep from
+                    // rewriting the file on every pixel of travel.
+                    void invoke("set_brightness", { value }).catch(() => {});
+                    setBrightnessDraft(value);
+                  }}
+                  onPointerUp={() => void updateSettings({ brightness: brightnessDraft })}
+                  onKeyUp={() => void updateSettings({ brightness: brightnessDraft })}
+                />
+                <span className="slider-value">{Math.round((brightnessDraft / 255) * 100)}%</span>
+              </div>
+            </div>
+          </section>
+
+          <section className="settings-group">
+            <h3>{t("Default themes")}</h3>
+            <div className="settings-row">
+              <span>{t("Restore the five starter themes")}</span>
+              <button
+                className="text-button"
+                type="button"
+                disabled={themeStore.restoringDefaults || themeStore.catalogBusy}
+                onClick={() => void themeStore.restoreDefaultThemes()}
+              >
+                {themeStore.restoringDefaults ? t("Restoring…") : t("Restore…")}
+              </button>
+            </div>
+          </section>
+
+          <section className="settings-group">
+            <details className="disclosure">
+              <summary>{t("Not in this version")}</summary>
+            <ul className="beta-list">
+              <li>
+                {t("Integrations")} <span className="badge">{t("beta")}</span>
+              </li>
+              <li>
+                {t("Check for updates")} <span className="badge">{t("beta")}</span>
+              </li>
+              <li>
+                {t("Import / export themes")} <span className="badge">{t("not available yet")}</span>
+              </li>
+            </ul>
+            </details>
+          </section>
+
+          {settingsError && (
+            <p className="field-error" role="alert">
+              {t("The settings could not be saved.")}
+            </p>
+          )}
+          </div>
+        </div>
+      </dialog>
+    </div>
+  );
+}

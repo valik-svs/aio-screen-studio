@@ -1,0 +1,91 @@
+name: Build installer
+
+# Every push and pull request builds the Windows installer and keeps it as a
+# workflow artifact. A tag such as v0.1.2 also publishes it as a GitHub Release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # The portable FFmpeg the daemon spawns. It is too large for git, so it
+      # lives as an asset on the `deps` release of this repository.
+      FFMPEG_ASSET: ffmpeg-N-113626-g106527d2e5-20240213-win64.zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            daemon
+            src-tauri
+
+      - name: Check that tag and app version agree
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} does not match tauri.conf.json version $version"
+          }
+
+      - name: Fetch FFmpeg
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download deps --pattern $env:FFMPEG_ASSET --dir $env:RUNNER_TEMP
+          Expand-Archive "$env:RUNNER_TEMP/$env:FFMPEG_ASSET" -DestinationPath tools/ffmpeg -Force
+          if (-not (Test-Path tools/ffmpeg/ffmpeg.exe)) { throw "ffmpeg.exe missing after unpacking" }
+
+      - name: Build the frontend
+        # Tauri embeds frontend/dist at compile time, so even `cargo test` needs it.
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build and test the daemon
+        run: |
+          cargo test --locked --manifest-path daemon/Cargo.toml
+          cargo build --locked --release --manifest-path daemon/Cargo.toml
+
+      - name: Test the app
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Build the installer
+        run: npm run tauri -- build
+
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe
+          gh release create "${{ github.ref_name }}" $setup.FullName --title "${{ github.ref_name }}" --generate-notes

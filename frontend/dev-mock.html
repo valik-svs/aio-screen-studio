@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AIO Screen Studio — mock bridge</title>
+    <script>
+      // Development harness only: fakes the Tauri bridge with an in-memory theme
+      // store so the editor can be exercised in a browser, without the daemon or
+      // the LCD. Never shipped: index.html is the real entry point.
+      (function () {
+        const themes = new Map();
+        const assets = new Map();
+
+        function emptyTheme(id, name) {
+          return {
+            id,
+            name,
+            version: 1,
+            canvas: { width: 320, height: 320, background: "transparent" },
+            layers: [],
+            assets: [],
+          };
+        }
+
+        const seedId = "11111111-2222-4333-8444-555555555555";
+        themes.set(seedId, emptyTheme(seedId, "mock theme"));
+
+        async function invoke(command, args) {
+          const payload = args || {};
+          switch (command) {
+            case "info":
+              return { connected: false, port: "COM3", width: 320, height: 320 };
+            case "get_telemetry":
+              return {
+                cpu_usage: 42, cpu_freq: 4100, cpu_temp: 0,
+                gpu_usage: 61, gpu_freq: 1800, gpu_temp: 68, gpu_power: 150,
+                active_app: "mock", app_category: "idle",
+              };
+            case "list_themes":
+              return [...themes.values()].map((t) => ({ id: t.id, name: t.name, version: t.version }));
+            case "load_theme":
+              return structuredClone(themes.get(payload.id));
+            case "save_theme": {
+              const document = structuredClone(payload.document);
+              themes.set(document.id, document);
+              return structuredClone(document);
+            }
+            case "create_empty_theme": {
+              const id = crypto.randomUUID();
+              const theme = emptyTheme(id, payload.name || "Untitled theme");
+              themes.set(id, theme);
+              return structuredClone(theme);
+            }
+            case "save_theme_asset": {
+              const asset = {
+                id: payload.assetId,
+                kind: payload.kind,
+                path: `assets/${payload.assetId}.${payload.ext}`,
+              };
+              assets.set(`${payload.themeId}::${asset.path}`, payload.bytes);
+              return asset;
+            }
+            case "read_theme_asset": {
+              const bytes = assets.get(`${payload.themeId}::${payload.assetPath}`);
+              if (!bytes) throw "mock: asset not found";
+              return bytes;
+            }
+            case "screen_bounds":
+              // A virtual desktop left of the primary monitor. The still is
+              // deliberately smaller to exercise coordinate scaling.
+              return { x: -1280, y: 0, width: 1280, height: 720 };
+            case "capture_source_frame": {
+              const width = 640;
+              const height = 360;
+              const bytes = new Uint8Array(8 + width * height * 4);
+              const header = new DataView(bytes.buffer);
+              header.setUint32(0, width, true);
+              header.setUint32(4, height, true);
+              for (let y = 0; y < height; y++) {
+                for (let x = 0; x < width; x++) {
+                  const offset = 8 + (y * width + x) * 4;
+                  bytes[offset] = 28 + Math.round(x / width * 55);
+                  bytes[offset + 1] = 36 + Math.round(y / height * 55);
+                  bytes[offset + 2] = 54;
+                  bytes[offset + 3] = 255;
+                }
+              }
+              return bytes.buffer;
+            }
+            case "begin_region_picker":
+            case "show_region_picker":
+            case "end_region_picker":
+              return null;
+            case "applied_theme_id":
+              return null;
+            case "apply_theme_frame":
+            case "preview_theme_frame":
+            case "end_theme_preview":
+              return null;
+            default:
+              throw `mock: unhandled command ${command}`;
+          }
+        }
+
+        window.isTauri = true;
+        window.__TAURI_INTERNALS__ = {
+          invoke,
+          transformCallback: (callback) => callback,
+          metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+        };
+
+        // Surface anything React swallows into the page, so a harness run shows it.
+        window.addEventListener("error", (event) => {
+          console.error("window.onerror:", event.message, event.error && event.error.stack);
+        });
+        window.addEventListener("unhandledrejection", (event) => {
+          console.error("unhandledrejection:", String(event.reason));
+        });
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
