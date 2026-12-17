@@ -184,6 +184,11 @@ pub fn run() {
                     api.prevent_close();
                     return;
                 }
+                // The live preview ends with the window: the editor turns its
+                // switch off, and frames still in flight are dropped.
+                window.app_handle().state::<commands::AppState>()
+                    .window_closed.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = window.emit("main-window-closed", ());
                 let _ = window.hide();
                 api.prevent_close();
                 let handle = window.app_handle().clone();

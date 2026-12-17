@@ -56,6 +56,7 @@ pub fn sync_now(app: &tauri::AppHandle) {
 
 /// Brings the window up, building it again when it was closed.
 pub fn show(app: &tauri::AppHandle) {
+    app.state::<AppState>().window_closed.store(false, Ordering::Relaxed);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let window = match handle.get_webview_window(MAIN) {

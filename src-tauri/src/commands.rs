@@ -15,6 +15,9 @@ pub struct AppState {
     pub audio: crate::audio::AudioCapture,
     /// The editor holds changes that are not saved; the window must survive.
     pub unsaved_work: std::sync::atomic::AtomicBool,
+    /// The window was closed to the tray. The live preview belongs to an open
+    /// editor, so frames for it are dropped until the window is shown again.
+    pub window_closed: std::sync::atomic::AtomicBool,
 }
 
 /// The window reports unsaved edits, so closing it to the tray keeps them.

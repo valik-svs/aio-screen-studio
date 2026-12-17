@@ -174,6 +174,11 @@ pub fn apply(app: &tauri::AppHandle, theme_id: String, rgba: Vec<u8>) -> Result<
 pub fn preview(app: &tauri::AppHandle, rgba: Vec<u8>) -> Result<(), String> {
     validate_frame(&rgba)?;
     let state = app.state::<AppState>();
+    // A frame still on its way after the window closed must not stop the
+    // daemon again: the preview ended with the window.
+    if state.window_closed.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
     let mut output = state.playback.lock().map_err(|e| e.to_string())?;
     // The editor mirrors its own canvas; the daemon must not draw over it.
     let was_daemon = output.daemon;

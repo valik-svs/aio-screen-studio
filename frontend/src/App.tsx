@@ -11,6 +11,7 @@ import { LIVE_FPS, startLiveClock, stopLiveClock, subscribeLiveClock } from "./l
 import { useTelemetry } from "./telemetry";
 import { hasMetricVariables } from "./textVariables";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { ThemeDocument } from "./themeDocument";
 
 export function App() {
@@ -142,6 +143,14 @@ export function App() {
     if (!isTauri()) return;
     void invoke("set_unsaved_work", { unsaved: workspace === "editor" && editorDirty }).catch(() => {});
   }, [workspace, editorDirty]);
+
+  // Showing edits on the screen needs an open editor: closing the window to
+  // the tray turns it off, and it stays off when the window comes back.
+  useEffect(() => {
+    if (!isTauri()) return;
+    const unlisten = listen("main-window-closed", () => setIrlActive(false));
+    return () => { void unlisten.then((stop) => stop()); };
+  }, []);
 
   useEffect(() => {
     if (workspace !== "editor" && irlActive) {
