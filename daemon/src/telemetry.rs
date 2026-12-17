@@ -1,8 +1,8 @@
 //! Telemetry aggregation: pluggable sensor sources, mapped per-metric by a
 //! config the frontend controls. Real sources where the OS exposes them
 //! (sysinfo for CPU usage/freq, `nvidia-smi` for the NVIDIA GPU, Win32 for the
-//! foreground app); manual values as an explicit fallback (AMD Ryzen exposes no
-//! CPU temperature via standard Windows APIs — needs LibreHardwareMonitor).
+//! foreground app, PawnIO for the AMD CPU temperature); manual values as an
+//! explicit fallback.
 
 use std::collections::HashMap;
 use std::process::Command;
@@ -11,6 +11,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+use crate::cpu_temp::CpuTemp;
 use sysinfo::System;
 
 #[derive(Serialize, Clone, Default)]
@@ -26,7 +28,8 @@ pub struct TelemetrySnapshot {
     pub app_category: String,
 }
 
-/// Metric -> source name ("sysinfo" | "nvidia-smi" | "manual"), plus manual values.
+/// Metric -> source name ("sysinfo" | "nvidia-smi" | "pawnio" | "manual"), plus
+/// manual values.
 #[derive(Deserialize, Serialize, Clone, Default)]
 pub struct TelemetryConfig {
     #[serde(default)]
@@ -44,10 +47,11 @@ impl TelemetryConfig {
         for m in ["gpu_usage", "gpu_freq", "gpu_temp", "gpu_power"] {
             sources.insert(m.to_string(), "nvidia-smi".to_string());
         }
-        sources.insert("cpu_temp".to_string(), "manual".to_string());
-        let mut manual = HashMap::new();
-        manual.insert("cpu_temp".to_string(), 0.0);
-        Self { sources, manual }
+        sources.insert("cpu_temp".to_string(), "pawnio".to_string());
+        Self {
+            sources,
+            manual: HashMap::new(),
+        }
     }
 }
 
@@ -87,6 +91,7 @@ fn poll_loop(snapshot: Arc<Mutex<TelemetrySnapshot>>, config: Arc<Mutex<Telemetr
     let mut sys = System::new();
     let mut nvidia_cache: HashMap<String, f32> = HashMap::new();
     let mut last_nvidia = Instant::now() - Duration::from_secs(10);
+    let mut cpu_temp = CpuTemp::new();
 
     loop {
         // CPU usage: two refreshes with a gap for an accurate delta. Frequency is
@@ -114,6 +119,16 @@ fn poll_loop(snapshot: Arc<Mutex<TelemetrySnapshot>>, config: Arc<Mutex<Telemetr
         let (active_app, app_category) = foreground_app();
 
         let cfg = config.lock().unwrap().clone();
+        let pawnio_vals: HashMap<String, f32> =
+            if cfg.sources.values().any(|source| source == "pawnio") {
+                cpu_temp
+                    .read()
+                    .map(|t| ("cpu_temp".to_string(), t))
+                    .into_iter()
+                    .collect()
+            } else {
+                HashMap::new()
+            };
         let sysinfo_vals: HashMap<String, f32> = [
             ("cpu_usage".to_string(), cpu_usage),
             ("cpu_freq".to_string(), cpu_freq),
@@ -130,6 +145,7 @@ fn poll_loop(snapshot: Arc<Mutex<TelemetrySnapshot>>, config: Arc<Mutex<Telemetr
             match cfg.sources.get(m).map(|x| x.as_str()) {
                 Some("sysinfo") => *sysinfo_vals.get(m).unwrap_or(&0.0),
                 Some("nvidia-smi") => *nvidia_cache.get(m).unwrap_or(&0.0),
+                Some("pawnio") => *pawnio_vals.get(m).unwrap_or(&0.0),
                 _ => *cfg.manual.get(m).unwrap_or(&0.0),
             }
         };

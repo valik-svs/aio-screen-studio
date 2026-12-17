@@ -2,6 +2,7 @@
 //! serves a local IPC socket. The Tauri UI (and future capture tools) connect as
 //! clients; the daemon is the single owner of the serial port and the encoder.
 
+mod cpu_temp;
 mod device;
 mod engine;
 mod ffmpeg;

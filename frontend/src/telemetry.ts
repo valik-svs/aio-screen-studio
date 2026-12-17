@@ -54,7 +54,7 @@ export interface TelemetrySnapshot {
 /**
  * The daemon reports an unavailable sensor as `0`, so a whole group reading
  * exactly zero is treated as "no source" rather than as a real measurement.
- * `cpu_temp` has no standard Windows source and defaults to a manual 0.
+ * `cpu_temp` comes from PawnIO (AMD Zen) and is 0 where that driver is absent.
  */
 export function metricValue(snapshot: TelemetrySnapshot | null, key: MetricKey): number | null {
   if (!snapshot) return null;

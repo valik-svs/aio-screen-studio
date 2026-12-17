@@ -126,9 +126,9 @@ npm run tauri dev
 
 ## Телеметрия — только инвентаризация
 
-По найденному telemetry.rs: cpu_usage (%), cpu_freq (МГц) через sysinfo; gpu_usage (%), gpu_freq (МГц), gpu_temp (°C), gpu_power (Вт) через nvidia-smi; cpu_temp по умолчанию manual=0. Дополнительно active_app и app_category — строки. RAM и VRAM в этом snapshot **отсутствуют**. Нет признака доступности источника: 0 не позволяет отличить отсутствие измерения от реального нуля.
+По найденному telemetry.rs: cpu_usage (%), cpu_freq (МГц) через sysinfo; gpu_usage (%), gpu_freq (МГц), gpu_temp (°C), gpu_power (Вт) через nvidia-smi; cpu_temp (°C) через PawnIO: Tctl процессоров AMD Zen; без драйвера PawnIO или на другом CPU это 0. Дополнительно active_app и app_category — строки. RAM и VRAM в этом snapshot **отсутствуют**. Нет признака доступности источника: 0 не позволяет отличить отсутствие измерения от реального нуля.
 
-TelemetryConfig: `{"sources":{"cpu_usage":"sysinfo"},"manual":{"cpu_temp":0}}`; оба словаря по умолчанию пустые. Известные источники sysinfo, nvidia-smi, manual; неизвестный источник разрешается через manual либо 0. Настройка заменяет конфигурацию, а не гарантирует частичное обновление. Совместимость с более новым exe из portable-архива не проверена.
+TelemetryConfig: `{"sources":{"cpu_usage":"sysinfo"},"manual":{"cpu_temp":0}}`; оба словаря по умолчанию пустые. Известные источники sysinfo, nvidia-smi, pawnio, manual; неизвестный источник разрешается через manual либо 0. Настройка заменяет конфигурацию, а не гарантирует частичное обновление. Совместимость с более новым exe из portable-архива не проверена.
 
 ## Воспроизводимая диагностика
 
