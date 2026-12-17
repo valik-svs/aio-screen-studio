@@ -175,7 +175,7 @@ pub const KEYFRAME_INTERVAL: u32 = 10;
 /// that answers with a different string: an old daemon left running from a
 /// previous version would otherwise keep streaming the wrong thing, and the fix
 /// would look like it had not been applied at all.
-pub const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v10-player";
+pub const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v11-language";
 
 /// Frames a second the panel is fed by default.
 ///

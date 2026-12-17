@@ -20,8 +20,9 @@ pub struct Player {
 impl Player {
     /// Loads the theme now, so a broken one is reported to the caller instead
     /// of failing quietly in the thread.
-    pub fn start(state: Arc<DaemonState>, dir: PathBuf, rotation: u16, fps: u32) -> Result<Player, String> {
-        let renderer = Renderer::load(&dir, rotation)?;
+    pub fn start(state: Arc<DaemonState>, dir: PathBuf, rotation: u16, language: crate::render::Language, fps: u32) -> Result<Player, String> {
+        let mut renderer = Renderer::load(&dir, rotation)?;
+        renderer.set_language(language);
         if let Some(reason) = theme::unsupported_reason(renderer.theme()) {
             return Err(format!("unsupported: {reason}"));
         }

@@ -29,7 +29,7 @@ const CMD_FORCE_KEYFRAME: u8 = 0x08;
 const CMD_SHUTDOWN: u8 = 0x09;
 const CMD_GET_TELEMETRY: u8 = 0x0a;
 const CMD_SET_TELEMETRY_CONFIG: u8 = 0x0b;
-/// Draw a saved theme in the daemon: `{"dir": ..., "rotation": 0|90|180|270}`.
+/// Draw a saved theme in the daemon: `{"dir": ..., "rotation": 0|90|180|270, "language": "ru"|"en"}`.
 const CMD_PLAY_THEME: u8 = 0x0c;
 /// Stop drawing; the panel holds the last picture until frames arrive again.
 const CMD_STOP_THEME: u8 = 0x0d;
@@ -330,6 +330,7 @@ fn play_theme(state: &Arc<DaemonState>, payload: &[u8]) -> Result<String, String
     let v: serde_json::Value = serde_json::from_slice(payload).map_err(|e| e.to_string())?;
     let dir = v.get("dir").and_then(|d| d.as_str()).ok_or("dir is required")?;
     let rotation = v.get("rotation").and_then(|r| r.as_u64()).unwrap_or(0) as u16;
+    let language = crate::render::Language::from_code(v.get("language").and_then(|l| l.as_str()).unwrap_or("en"));
     let dir = std::path::PathBuf::from(dir);
     if !dir.is_absolute() || !dir.join(crate::render::THEME_FILE).is_file() {
         return Err(format!("no theme at {}", dir.display()));
@@ -339,7 +340,7 @@ fn play_theme(state: &Arc<DaemonState>, payload: &[u8]) -> Result<String, String
     if !running {
         start_stream(state, crate::encoder::DEFAULT_FPS, crate::encoder::DEFAULT_BITRATE)?;
     }
-    let player = Player::start(state.clone(), dir, rotation, crate::encoder::DEFAULT_FPS)?;
+    let player = Player::start(state.clone(), dir, rotation, language, crate::encoder::DEFAULT_FPS)?;
     let id = player.theme_id.clone();
     *state.player.lock().unwrap() = Some(player);
     Ok(id)

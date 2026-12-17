@@ -7,6 +7,7 @@
 mod animation;
 mod canvas;
 mod layers;
+pub use layers::Language;
 mod media;
 mod text;
 pub mod theme;
@@ -82,6 +83,7 @@ pub struct Inputs<'a> {
 pub struct Renderer {
     theme: ThemeDocument,
     rotation: u16,
+    language: layers::Language,
     fonts: Fonts,
     media: MediaCache,
     anims: HashMap<String, animation::AnimState>,
@@ -101,6 +103,7 @@ impl Renderer {
         Self {
             theme,
             rotation: rotation % 360 / 90 * 90,
+            language: layers::Language::English,
             // Themes live in <data>/themes/<id>; the user's fonts in <data>/fonts.
             fonts: Fonts::with_user_fonts(dir.parent().and_then(|themes| themes.parent()).map(|data| data.join("fonts")).as_deref()),
             media: MediaCache::new(dir),
@@ -120,6 +123,12 @@ impl Renderer {
         let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
         let theme: ThemeDocument = serde_json::from_str(&text).map_err(|e| format!("theme.json: {e}"))?;
         Ok(Self::new(theme, dir, rotation))
+    }
+
+    /// Names days and months in the app's language; English until set.
+    pub fn set_language(&mut self, language: layers::Language) {
+        self.language = language;
+        self.baked.clear();
     }
 
     pub fn theme(&self) -> &ThemeDocument {
@@ -251,7 +260,7 @@ impl Renderer {
         let c = &layer.content;
         let own = format!("{}|{:?}", serde_json::Value::Object(c.clone()), layer.transform);
         match layer.kind.as_str() {
-            "text" => Some(format!("{own}|{}", layers::resolve_text(&c.text("text", ""), inputs.telemetry))),
+            "text" => Some(format!("{own}|{}", layers::resolve_text(&c.text("text", ""), inputs.telemetry, self.language))),
             "metrics" => {
                 let value = layers::metric_value(inputs.telemetry, &c.text("metric", "cpu_usage"));
                 let style = c.text("style", "circular");
@@ -290,7 +299,7 @@ impl Renderer {
         {
             let mut s = Surface { pm, base, w: t.width, h: t.height };
             match layer.kind.as_str() {
-                "text" => layers::draw_text(&mut s, &mut self.fonts, layer, inputs),
+                "text" => layers::draw_text(&mut s, &mut self.fonts, layer, inputs, self.language),
                 "media" => layers::draw_media(&mut s, &mut self.media, layer, ms as f32),
                 "metrics" => layers::draw_metrics(&mut s, &mut self.fonts, layer, inputs),
                 "animation" => {
@@ -615,8 +624,30 @@ mod tests {
     #[test]
     fn text_tokens_resolve() {
         let snap = telemetry();
-        let s = layers::resolve_text("CPU {cpu}% {CPU_TEMP}° GPU {GPU}", Some(&snap));
+        let s = layers::resolve_text("CPU {cpu}% {CPU_TEMP}° GPU {GPU}", Some(&snap), layers::Language::English);
         assert_eq!(s, "CPU 42% 55° GPU —");
+    }
+
+    #[test]
+    fn day_and_month_follow_the_language() {
+        let en = layers::resolve_text("{DAY} {MONTH}", None, layers::Language::English);
+        let ru = layers::resolve_text("{DAY} {MONTH}", None, layers::Language::Russian);
+        assert!(en.is_ascii(), "{en}");
+        assert!(!ru.is_ascii() && !ru.contains('{'), "{ru}");
+        assert_eq!(layers::Language::from_code("RU"), layers::Language::Russian);
+        assert_eq!(layers::Language::from_code("de"), layers::Language::English);
+    }
+
+    /// A clock a little taller than its box is cut at the edges, not dropped.
+    #[test]
+    fn a_line_taller_than_its_box_still_draws() {
+        let history = History::new();
+        let t = theme(vec![layer("t", "text", 0.0, 92.0, 320.0, 100.0, json!({ "text": "18:55", "fontSize": 84, "color": "#ffffff" }))]);
+        let mut r = Renderer::new(t, &std::env::temp_dir(), 0);
+        let inputs = Inputs { telemetry: None, history: &history, audio: AudioInput::default() };
+        let rgba = r.render(0.0, &inputs);
+        let lit = rgba.chunks(4).filter(|p| p[0] > 128).count();
+        assert!(lit > 1000, "only {lit} lit pixels");
     }
 }
 

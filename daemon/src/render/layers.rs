@@ -197,6 +197,26 @@ const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
 const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
 ];
+// Standalone forms, capitalised like the English ones: {DAY} and {MONTH}
+// usually stand alone, as a heading or a label. Same lists as textVariables.ts.
+const DAYS_RU: [&str; 7] = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
+const MONTHS_RU: [&str; 12] = [
+    "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
+];
+
+/// The app's interface language, which names days and months in text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Language {
+    #[default]
+    English,
+    Russian,
+}
+
+impl Language {
+    pub fn from_code(code: &str) -> Self {
+        if code.eq_ignore_ascii_case("ru") { Language::Russian } else { Language::English }
+    }
+}
 
 /// Replaces `{TOKEN}` case-insensitively, as the frontend's `/\{TOKEN\}/gi`.
 fn replace_token(text: &str, token: &str, value: &str) -> String {
@@ -217,7 +237,7 @@ fn replace_token(text: &str, token: &str, value: &str) -> String {
 }
 
 /// The frontend's `resolveDynamicText`.
-pub fn resolve_text(template: &str, snapshot: Option<&TelemetrySnapshot>) -> String {
+pub fn resolve_text(template: &str, snapshot: Option<&TelemetrySnapshot>, language: Language) -> String {
     if !template.contains('{') {
         return template.to_string();
     }
@@ -250,18 +270,22 @@ pub fn resolve_text(template: &str, snapshot: Option<&TelemetrySnapshot>) -> Str
     s = replace_token(&s, "date", &format!("{dd:02}.{mm:02}.{yyyy}"));
     s = replace_token(&s, "DD.MM", &format!("{dd:02}.{mm:02}"));
     s = replace_token(&s, "DD-MM", &format!("{dd:02}-{mm:02}"));
-    s = replace_token(&s, "DAY", DAYS[now.weekday().num_days_from_sunday() as usize]);
-    s = replace_token(&s, "MONTH", MONTHS[now.month0() as usize]);
+    let (days, months) = match language {
+        Language::English => (&DAYS, &MONTHS),
+        Language::Russian => (&DAYS_RU, &MONTHS_RU),
+    };
+    s = replace_token(&s, "DAY", days[now.weekday().num_days_from_sunday() as usize]);
+    s = replace_token(&s, "MONTH", months[now.month0() as usize]);
     s
 }
 
-pub fn draw_text(s: &mut Surface, fonts: &mut Fonts, layer: &Layer, inputs: &Inputs) {
+pub fn draw_text(s: &mut Surface, fonts: &mut Fonts, layer: &Layer, inputs: &Inputs, language: Language) {
     let c = &layer.content;
     let raw = c.text("text", "");
     if raw.is_empty() {
         return;
     }
-    let text = resolve_text(&raw, inputs.telemetry);
+    let text = resolve_text(&raw, inputs.telemetry, language);
     let (width, height) = (layer.transform.width, layer.transform.height);
     let spec = FontSpec {
         family: c.text("fontFamily", "Segoe UI, sans-serif"),
@@ -304,7 +328,14 @@ pub fn draw_text(s: &mut Surface, fonts: &mut Fonts, layer: &Layer, inputs: &Inp
 
     let line_height = spec.size * 1.25;
     let total = lines.len() as f32 * line_height;
-    let start_y = (padding + line_height / 2.0).max((height - total) / 2.0 + line_height / 2.0);
+    // One line sits in the middle even when it is taller than the box, so a
+    // large clock is cut at its edges instead of disappearing. Several lines
+    // that do not fit start at the top, as before.
+    let start_y = if lines.len() == 1 {
+        height / 2.0
+    } else {
+        (padding + line_height / 2.0).max((height - total) / 2.0 + line_height / 2.0)
+    };
     let x = match align {
         Align::Center => width / 2.0,
         Align::Right => width - padding,
@@ -314,7 +345,7 @@ pub fn draw_text(s: &mut Surface, fonts: &mut Fonts, layer: &Layer, inputs: &Inp
     if !fx.any() {
         for (i, line) in lines.iter().enumerate() {
             let y = start_y + i as f32 * line_height;
-            if y + line_height / 2.0 <= height + padding {
+            if y - line_height / 2.0 < height {
                 fonts.fill_text(s, line, &spec, x, y, align, Baseline::Middle, color, 1.0);
             }
         }
@@ -328,7 +359,7 @@ pub fn draw_text(s: &mut Surface, fonts: &mut Fonts, layer: &Layer, inputs: &Inp
     let mut bold = 0.0f32;
     for (i, line) in lines.iter().enumerate() {
         let y = start_y + i as f32 * line_height;
-        if y + line_height / 2.0 > height + padding {
+        if y - line_height / 2.0 >= height {
             continue;
         }
         if let Some(shaped) = fonts.shape(line, &spec) {

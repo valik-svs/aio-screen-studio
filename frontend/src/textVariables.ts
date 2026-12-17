@@ -1,4 +1,5 @@
 import { getLatestTelemetry, metricValue, type MetricKey, type TelemetrySnapshot } from "./telemetry";
+import { getLanguage } from "./i18n";
 
 export interface TextVariable {
   variable: string;
@@ -53,6 +54,20 @@ export function hasDynamicVariables(text: string): boolean {
   );
 }
 
+const EN_NAMES = {
+  days: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+  months: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+};
+
+/**
+ * Standalone forms, capitalised like the English ones: {DAY} and {MONTH}
+ * usually stand alone, as a heading or a label. The daemon has the same lists.
+ */
+const RU_NAMES = {
+  days: ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"],
+  months: ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"],
+};
+
 export function resolveDynamicText(
   template: string,
   now = new Date(),
@@ -79,11 +94,7 @@ export function resolveDynamicText(
   const hh12 = padZero(hours12);
   const ampm = hours >= 12 ? "PM" : "AM";
 
-  const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-  const monthNames = [
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December"
-  ];
+  const { days: dayNames, months: monthNames } = getLanguage() === "ru" ? RU_NAMES : EN_NAMES;
 
   let resolved = template;
   for (const entry of METRIC_TOKENS) {

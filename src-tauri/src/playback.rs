@@ -111,9 +111,10 @@ fn play_in_daemon(app: &tauri::AppHandle, state: &AppState, playback: &mut Playb
         playback.daemon = false;
         return false;
     };
-    let rotation = crate::settings::load(app).display_rotation;
+    let settings = crate::settings::load(app);
+    let rotation = settings.display_rotation;
     let played = crate::theme_store::theme_dir(app, &theme_id)
-        .and_then(|dir| state.client.play_theme(&dir, rotation));
+        .and_then(|dir| state.client.play_theme(&dir, rotation, &settings.language));
     match played {
         Ok(()) => {
             // The daemon starts the encoder itself when none is running.

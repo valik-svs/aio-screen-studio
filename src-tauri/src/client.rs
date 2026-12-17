@@ -44,7 +44,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// The stream contract this build of the app expects from the daemon.
 /// It must match the daemons own STREAM_CONTRACT string.
-const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v10-player";
+const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v11-language";
 
 pub struct DaemonClient {
     stream: Mutex<Option<TcpStream>>,
@@ -222,13 +222,14 @@ impl DaemonClient {
     /// Has the daemon draw a saved theme on its own, with no frames from here.
     /// Fails for a theme it cannot draw yet (a screen capture or a video
     /// layer), and then the app draws it instead.
-    pub fn play_theme(&self, dir: &std::path::Path, rotation: u32) -> Result<(), String> {
+    pub fn play_theme(&self, dir: &std::path::Path, rotation: u32, language: &str) -> Result<(), String> {
         // The contract check runs on INFO. Without it a daemon left over from a
         // build that has no player would only answer "unknown command".
         let _ = self.info();
         let payload = serde_json::to_vec(&serde_json::json!({
             "dir": dir.to_string_lossy(),
             "rotation": rotation,
+            "language": language,
         }))
         .unwrap();
         self.request(CMD_PLAY_THEME, &payload).map(|_| ())

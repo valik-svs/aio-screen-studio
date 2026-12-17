@@ -518,6 +518,10 @@ export function setLanguage(language: Language): void {
   current = language;
 }
 
+export function getLanguage(): Language {
+  return current;
+}
+
 /** Translates one string; English text is its own key, so nothing ever shows a key. */
 export function t(text: string): string {
   return current === "ru" ? RU[text] ?? text : text;

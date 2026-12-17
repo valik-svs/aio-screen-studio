@@ -166,14 +166,20 @@ function layoutText(ctx: CanvasRenderingContext2D, layer: ThemeLayer, text: stri
   const wrapped = wrapText(ctx, text, usableWidth);
   const lineHeight = fontSize * 1.25;
   const totalTextHeight = wrapped.length * lineHeight;
-  const startY = Math.max(padding + lineHeight / 2, (height - totalTextHeight) / 2 + lineHeight / 2);
+  // One line sits in the middle even when it is taller than the box, so a
+  // large clock is cut at its edges instead of disappearing. Several lines
+  // that do not fit start at the top, as before. Same rule in the daemon.
+  const startY = wrapped.length === 1
+    ? height / 2
+    : Math.max(padding + lineHeight / 2, (height - totalTextHeight) / 2 + lineHeight / 2);
   const x = align === "center" ? width / 2 : align === "right" ? width - padding : padding;
 
   const lines: TextBlock["lines"] = [];
   let ink: TextBlock["ink"] = null;
   wrapped.forEach((line, index) => {
     const y = startY + index * lineHeight;
-    if (y + lineHeight / 2 > height + padding) return;
+    // A line that starts inside the box is drawn, and the box cuts it.
+    if (y - lineHeight / 2 >= height) return;
     lines.push({ text: line, x, y });
     if (!line.trim()) return;
     const m = ctx.measureText(line);

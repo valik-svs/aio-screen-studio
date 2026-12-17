@@ -248,10 +248,12 @@ pub fn save_settings(
     app: tauri::AppHandle,
     settings: crate::settings::Settings,
 ) -> Result<crate::settings::Settings, String> {
-    let rotation_before = crate::settings::load(&app).display_rotation;
+    let before = crate::settings::load(&app);
     let saved = crate::settings::save(&app, settings)?;
     if let Err(error) = crate::refresh_tray_menu(&app) { eprintln!("Tray language: {error}"); }
-    if saved.display_rotation != rotation_before {
+    // Both change what the daemon draws: the picture's turn and the names of
+    // days and months in text.
+    if saved.display_rotation != before.display_rotation || saved.language != before.language {
         replay_in_background(&app, None);
     }
     Ok(saved)
