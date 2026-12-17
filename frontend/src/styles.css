@@ -583,3 +583,15 @@ dialog.new-theme-dialog { width: min(600px, calc(100vw - 40px)); }
 .new-theme-starter-preview { aspect-ratio: 1 / 1; display: grid; place-items: center; border-radius: 6px; background: #05070b; color: #f3f6fc; font-size: 20px; font-weight: 600; }
 .editor-bar { flex-wrap: wrap; row-gap: var(--s2); }
 .editor-bar .irl-toggle, .editor-bar .primary-button, .editor-bar .secondary-button { white-space: nowrap; }
+
+/* Text effects: one switch per effect, its fields shown while it is on. */
+.properties-group.effect-section { padding: var(--s2) 0 0; border-top: 1px solid var(--border); border-bottom: 0; }
+.effect-header { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+.effect-header .group-title { margin-top: 0; }
+.effect-header .switch { width: 32px; height: 18px; }
+.effect-header .switch-knob { width: 14px; height: 14px; }
+
+/* The fonts the user added, each name shown in its own face. */
+.font-row { gap: var(--s2); }
+.font-sample { flex: 1 1 auto; min-width: 0; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.font-file { flex: 0 1 auto; min-width: 0; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

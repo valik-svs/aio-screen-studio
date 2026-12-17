@@ -83,9 +83,14 @@ pub struct Fonts {
 }
 
 impl Fonts {
-    pub fn new() -> Self {
+    /// System fonts plus the ones the user added in the app's settings, which
+    /// live in one folder beside the themes.
+    pub fn with_user_fonts(dir: Option<&std::path::Path>) -> Self {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        if let Some(dir) = dir.filter(|d| d.is_dir()) {
+            db.load_fonts_dir(dir);
+        }
         let mut fonts = Self {
             db,
             faces: HashMap::new(),
@@ -304,6 +309,31 @@ impl Fonts {
                 s.pm.stroke_path(&path, &fill, &stroke, t, None);
             }
         }
+    }
+
+    /// The line's letters as outlines in the caller's coordinates, placed as
+    /// `draw_line` places them, with the extra stroke width a synthetic bold
+    /// adds. For outlines, shadows and plates that need the letters' shape.
+    pub fn place_line(&mut self, line: &ShapedLine, x: f32, y: f32, align: Align, baseline: Baseline) -> (Vec<Path>, f32) {
+        let left = match align {
+            Align::Left => x,
+            Align::Center => x - line.width / 2.0,
+            Align::Right => x - line.width,
+        };
+        let base_y = y + self.baseline_offset(line, baseline);
+        let skew = if line.synth_italic { -0.2 } else { 0.0 };
+        let mut paths = Vec::with_capacity(line.glyphs.len());
+        for g in &line.glyphs {
+            let Some(path) = self.outline(g.face, g.glyph) else { continue };
+            let scale = line.size / self.faces[&g.face].upem;
+            let t = Transform::from_translate(left + g.x, base_y + g.y)
+                .pre_concat(Transform::from_row(1.0, 0.0, skew, 1.0, 0.0, 0.0))
+                .pre_scale(scale, -scale);
+            if let Some(placed) = path.transform(t) {
+                paths.push(placed);
+            }
+        }
+        (paths, if line.synth_bold { line.size * 0.035 } else { 0.0 })
     }
 
     /// Shape and draw in one step, as `fillText`.

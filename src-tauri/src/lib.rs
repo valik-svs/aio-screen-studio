@@ -3,6 +3,7 @@ mod audio;
 mod capture;
 mod commands;
 mod diagnostics;
+mod fonts;
 mod theme_store;
 mod playback;
 mod region_picker;
@@ -101,6 +102,10 @@ pub fn run() {
             commands::end_theme_preview,
             commands::applied_theme_id,
             commands::playback_status,
+            commands::list_fonts,
+            commands::import_font,
+            commands::read_font,
+            commands::remove_font,
             commands::set_unsaved_work,
             commands::close_main_window,
             commands::quit_app,

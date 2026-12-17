@@ -18,6 +18,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sysinfo = "0.33"
 uuid = { version = "1", features = ["v4"] }
+# Reads the family name out of a font the user adds, the same name the
+# daemon's fontdb finds it by.
+ttf-parser = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

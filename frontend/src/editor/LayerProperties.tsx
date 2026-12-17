@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -44,6 +44,8 @@ import {
 } from "../themeDocument";
 import { METRIC_DEFINITIONS, metricDefinition } from "../telemetry";
 import { AVAILABLE_TEXT_VARIABLES } from "../textVariables";
+import { readTextEffects } from "../textEffects";
+import { STANDARD_FONTS, fontLabel, useUserFonts, userFontValue, type UserFont } from "../fonts";
 import { isPlayable, SUPPORTED_MEDIA_ACCEPT } from "../mediaManager";
 import { RegionPicker, type Region } from "./RegionPicker";
 import { isLayerPlaying, restartLayer, setLayerPlaying } from "../playbackClock";
@@ -58,6 +60,45 @@ interface Props {
   onPatchContent: (patch: Record<string, unknown>) => void;
   onImportMedia: (file: File) => void;
   onImportMask: (file: File) => void;
+  /** Opens the settings at the list of fonts the user added. */
+  onManageFonts: () => void;
+}
+
+const ADD_FONT = "__add-font__";
+
+/**
+ * One text effect: a title with its switch, and its fields while it is on.
+ * Turning it off keeps the values, so turning it back on finds them again.
+ */
+function EffectSection({
+  title,
+  enabled,
+  onToggle,
+  children,
+}: {
+  title: string;
+  enabled: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="properties-group effect-section">
+      <div className="effect-header">
+        <span className="group-title">{t(title)}</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label={t(title)}
+          className={`switch${enabled ? " switch-on" : ""}`}
+          onClick={onToggle}
+        >
+          <span className="switch-knob" />
+        </button>
+      </div>
+      {enabled && children}
+    </div>
+  );
 }
 
 const SCOPES: { value: LayerScope; label: string }[] = [
@@ -250,7 +291,9 @@ export function LayerProperties({
   onPatchContent,
   onImportMedia,
   onImportMask,
+  onManageFonts,
 }: Props) {
+  const userFonts = useUserFonts();
   const [captureWindows, setCaptureWindows] = useState<CaptureWindow[]>([]);
   const [pickerSnapshot, setPickerSnapshot] = useState<{ bounds: Region; payload: ArrayBuffer } | null>(null);
   const [pickerBusy, setPickerBusy] = useState(false);
@@ -365,16 +408,12 @@ export function LayerProperties({
             <div className="field-grid">
               <label className="field">
                 <span>{t("Font Family")}</span>
-                <select
+                <FontSelect
                   value={String(layer.content.fontFamily ?? "Segoe UI, sans-serif")}
-                  onChange={(event) => onPatchContent({ fontFamily: event.currentTarget.value })}
-                >
-                  <option value="Segoe UI, sans-serif">Segoe UI</option>
-                  <option value="Arial, sans-serif">Arial</option>
-                  <option value="Impact, fantasy">Impact</option>
-                  <option value="Consolas, monospace">Consolas</option>
-                  <option value="Georgia, serif">Georgia</option>
-                </select>
+                  userFonts={userFonts}
+                  onChange={(fontFamily) => onPatchContent({ fontFamily })}
+                  onManageFonts={onManageFonts}
+                />
               </label>
               <ScrubField
                 label="Size"
@@ -424,6 +463,7 @@ export function LayerProperties({
               palette={palette}
               onChange={(color) => onPatchContent({ color })}
             />
+            <TextEffectFields content={layer.content} palette={palette} onPatchContent={onPatchContent} />
             {/* Fifteen chips took more room than everything else in the panel
                 put together, and most of the time nothing is being inserted.
                 Folded away, with the list one click from the text it goes into. */}
@@ -1364,5 +1404,86 @@ export function LayerProperties({
         )}
       </div>
     </section>
+  );
+}
+
+/** Every family once, in the order the list shows them, the theme's own one kept even if it is gone. */
+function FontSelect({
+  value,
+  userFonts,
+  onChange,
+  onManageFonts,
+}: {
+  value: string;
+  userFonts: UserFont[];
+  onChange: (value: string) => void;
+  onManageFonts: () => void;
+}) {
+  const families = [...new Set(userFonts.map((font) => font.family))];
+  const own = families.map((family) => ({ label: family, value: userFontValue(family) }));
+  const known = [...own, ...STANDARD_FONTS].some((font) => font.value === value);
+  return (
+    <select
+      value={value}
+      onChange={(event) => {
+        const next = event.currentTarget.value;
+        if (next === ADD_FONT) onManageFonts();
+        else onChange(next);
+      }}
+    >
+      {!known && <option value={value}>{`${fontLabel(value)} — ${t("not on this computer")}`}</option>}
+      {own.length > 0 && (
+        <optgroup label={t("Your fonts")}>
+          {own.map((font) => (
+            <option key={font.value} value={font.value} style={{ fontFamily: font.value }}>
+              {font.label}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      <optgroup label={t("Standard fonts")}>
+        {STANDARD_FONTS.map((font) => (
+          <option key={font.value} value={font.value} style={{ fontFamily: font.value }}>
+            {font.label}
+          </option>
+        ))}
+      </optgroup>
+      <option value={ADD_FONT}>{t("Add your own font…")}</option>
+    </select>
+  );
+}
+
+function TextEffectFields({
+  content,
+  palette,
+  onPatchContent,
+}: {
+  content: Record<string, unknown>;
+  palette: string[];
+  onPatchContent: (patch: Record<string, unknown>) => void;
+}) {
+  const fx = readTextEffects(content);
+  return (
+    <>
+      <EffectSection title="Outline" enabled={fx.stroke.enabled} onToggle={() => onPatchContent({ strokeEnabled: !fx.stroke.enabled })}>
+        <ColorField label="Color" value={fx.stroke.color} palette={palette} onChange={(strokeColor) => onPatchContent({ strokeColor })} />
+        <ScrubField label="Thickness" value={fx.stroke.width} min={0} max={40} step={0.5} decimals={1} unit="px" onChange={(strokeWidth) => onPatchContent({ strokeWidth })} />
+      </EffectSection>
+      <EffectSection title="Shadow" enabled={fx.shadow.enabled} onToggle={() => onPatchContent({ shadowEnabled: !fx.shadow.enabled })}>
+        <ColorField label="Color" value={fx.shadow.color} palette={palette} onChange={(shadowColor) => onPatchContent({ shadowColor })} />
+        <ScrubField label="Blur" value={fx.shadow.blur} min={0} max={100} unit="px" onChange={(shadowBlur) => onPatchContent({ shadowBlur })} />
+        <div className="field-grid">
+          <ScrubField label="Offset X" short="X" value={fx.shadow.offsetX} min={-100} max={100} unit="px" onChange={(shadowOffsetX) => onPatchContent({ shadowOffsetX })} />
+          <ScrubField label="Offset Y" short="Y" value={fx.shadow.offsetY} min={-100} max={100} unit="px" onChange={(shadowOffsetY) => onPatchContent({ shadowOffsetY })} />
+        </div>
+      </EffectSection>
+      <EffectSection title="Background" enabled={fx.background.enabled} onToggle={() => onPatchContent({ backgroundEnabled: !fx.background.enabled })}>
+        <ColorField label="Color" value={fx.background.color} palette={palette} onChange={(backgroundColor) => onPatchContent({ backgroundColor })} />
+        <div className="field-grid">
+          <ScrubField label="Padding" value={fx.background.padding} min={0} max={200} unit="px" onChange={(backgroundPadding) => onPatchContent({ backgroundPadding })} />
+          <ScrubField label="Corner radius" value={fx.background.radius} min={0} max={200} unit="px" onChange={(backgroundRadius) => onPatchContent({ backgroundRadius })} />
+        </div>
+      </EffectSection>
+    </>
   );
 }

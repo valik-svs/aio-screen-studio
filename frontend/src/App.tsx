@@ -7,6 +7,7 @@ import { useThemes } from "./useThemes";
 import { useSettings } from "./useSettings";
 import { setLanguage, t } from "./i18n";
 import { EditorView } from "./editor/EditorView";
+import { FontSettings } from "./FontSettings";
 import { LIVE_FPS, startLiveClock, stopLiveClock, subscribeLiveClock } from "./liveClock";
 import { useTelemetry } from "./telemetry";
 import { hasMetricVariables } from "./textVariables";
@@ -405,6 +406,10 @@ export function App() {
             }}
             onImportAsset={themeStore.importAsset}
             onDraftChange={setEditorDirty}
+            onManageFonts={() => {
+              settingsDialog.current?.showModal();
+              document.getElementById("settings-fonts")?.scrollIntoView({ block: "start" });
+            }}
           />
         ) : null}
       </main>
@@ -710,6 +715,8 @@ export function App() {
               </div>
             </div>
           </section>
+
+          <FontSettings />
 
           <section className="settings-group">
             <h3>{t("Default themes")}</h3>

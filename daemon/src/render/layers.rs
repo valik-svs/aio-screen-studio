@@ -2,9 +2,9 @@
 //! `drawMediaLayer` and `drawMetricsLayer`, drawing in layer-local coordinates.
 
 use chrono::{Datelike, Local, Timelike};
-use tiny_skia::{Color, LineCap, Pixmap, PremultipliedColorU8};
+use tiny_skia::{Color, LineCap, Path, PathBuilder, Pixmap, PixmapPaint, PremultipliedColorU8, Rect, Transform};
 
-use super::canvas::{arc, circle, color_or, parse_color, polyline, premultiply, unpremultiply, Surface};
+use super::canvas::{arc, blur, circle, color_or, parse_color, polyline, premultiply, unpremultiply, Surface};
 use super::media::{Channel, MediaCache};
 use super::text::{Align, Baseline, FontSpec, Fonts};
 use super::theme::{fit_rect, noise, Content, Layer};
@@ -310,12 +310,168 @@ pub fn draw_text(s: &mut Surface, fonts: &mut Fonts, layer: &Layer, inputs: &Inp
         Align::Right => width - padding,
         Align::Left => padding,
     };
+    let fx = TextEffects::read(c);
+    if !fx.any() {
+        for (i, line) in lines.iter().enumerate() {
+            let y = start_y + i as f32 * line_height;
+            if y + line_height / 2.0 <= height + padding {
+                fonts.fill_text(s, line, &spec, x, y, align, Baseline::Middle, color, 1.0);
+            }
+        }
+        return;
+    }
+
+    // The letters as outlines, so the plate can hug them and the outline and
+    // shadow can follow them. Same order as the window: plate, shadow,
+    // outline, fill.
+    let mut glyphs: Vec<Path> = Vec::new();
+    let mut bold = 0.0f32;
     for (i, line) in lines.iter().enumerate() {
         let y = start_y + i as f32 * line_height;
-        if y + line_height / 2.0 <= height + padding {
-            fonts.fill_text(s, line, &spec, x, y, align, Baseline::Middle, color, 1.0);
+        if y + line_height / 2.0 > height + padding {
+            continue;
+        }
+        if let Some(shaped) = fonts.shape(line, &spec) {
+            let (paths, extra) = fonts.place_line(&shaped, x, y, align, Baseline::Middle);
+            glyphs.extend(paths);
+            bold = bold.max(extra);
         }
     }
+    let stroke = fx.stroke.filter(|st| st.width > 0.0);
+
+    if let Some(bg) = &fx.background {
+        let ink = glyphs.iter().map(|p| p.bounds()).reduce(|a, b| {
+            Rect::from_ltrb(a.left().min(b.left()), a.top().min(b.top()), a.right().max(b.right()), a.bottom().max(b.bottom()))
+                .unwrap_or(a)
+        });
+        if let Some(ink) = ink {
+            let grow = bold / 2.0 + stroke.map_or(0.0, |st| st.width) + bg.padding;
+            let (l, t) = (ink.left() - grow, ink.top() - grow);
+            let (w, h) = (ink.width() + grow * 2.0, ink.height() + grow * 2.0);
+            if let Some(plate) = rounded_rect(l, t, w, h, bg.radius) {
+                s.fill(&plate, bg.color, 1.0);
+            }
+        }
+    }
+
+    if let Some(sh) = &fx.shadow {
+        // Drawn opaque on a pixmap of its own and faded once, so where outline
+        // and fill overlap the shadow is no darker; blurred like Canvas's
+        // shadowBlur, whose sigma is half the value.
+        if let Some(mut shade) = Pixmap::new(s.pm.width(), s.pm.height()) {
+            let opaque = Color::from_rgba(sh.color.red(), sh.color.green(), sh.color.blue(), 1.0).unwrap_or(Color::BLACK);
+            {
+                let mut ss = Surface { pm: &mut shade, base: s.base, w: s.w, h: s.h };
+                paint_glyphs(&mut ss, &glyphs, bold, stroke.as_ref(), opaque, opaque);
+            }
+            let k = s.base.sx;
+            blur(&mut shade, sh.blur / 2.0 * k);
+            let paint = PixmapPaint { opacity: sh.color.alpha(), ..Default::default() };
+            s.pm.draw_pixmap(
+                (sh.offset_x * k).round() as i32,
+                (sh.offset_y * k).round() as i32,
+                shade.as_ref(),
+                &paint,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+
+    let outline = stroke.as_ref().map_or(Color::BLACK, |st| st.color);
+    paint_glyphs(s, &glyphs, bold, stroke.as_ref(), outline, color);
+}
+
+/// Outline under the fill, so the letters keep their own width.
+fn paint_glyphs(s: &mut Surface, glyphs: &[Path], bold: f32, stroke: Option<&TextStroke>, outline: Color, fill: Color) {
+    if let Some(st) = stroke {
+        for path in glyphs {
+            s.stroke(path, outline, 1.0, st.width * 2.0 + bold, LineCap::Round);
+        }
+    }
+    for path in glyphs {
+        s.fill(path, fill, 1.0);
+        if bold > 0.0 {
+            s.stroke(path, fill, 1.0, bold, LineCap::Round);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TextStroke {
+    color: Color,
+    width: f32,
+}
+
+struct TextShadow {
+    color: Color,
+    blur: f32,
+    offset_x: f32,
+    offset_y: f32,
+}
+
+struct TextBackground {
+    color: Color,
+    padding: f32,
+    radius: f32,
+}
+
+/// The text layer's outline, shadow and plate, each `None` while its switch
+/// is off. Keys and fallbacks as frontend/src/textEffects.ts.
+struct TextEffects {
+    stroke: Option<TextStroke>,
+    shadow: Option<TextShadow>,
+    background: Option<TextBackground>,
+}
+
+impl TextEffects {
+    fn read(c: &serde_json::Map<String, serde_json::Value>) -> Self {
+        Self {
+            stroke: c.flag("strokeEnabled").then(|| TextStroke {
+                color: color_or(&c.text("strokeColor", "#000000"), Color::BLACK),
+                width: c.clamped("strokeWidth", 0.0, 40.0, 2.0),
+            }),
+            shadow: c.flag("shadowEnabled").then(|| TextShadow {
+                color: color_or(&c.text("shadowColor", "#000000b3"), Color::BLACK),
+                blur: c.clamped("shadowBlur", 0.0, 100.0, 8.0),
+                offset_x: c.clamped("shadowOffsetX", -100.0, 100.0, 0.0),
+                offset_y: c.clamped("shadowOffsetY", -100.0, 100.0, 3.0),
+            }),
+            background: c.flag("backgroundEnabled").then(|| TextBackground {
+                color: color_or(&c.text("backgroundColor", "#000000a6"), Color::BLACK),
+                padding: c.clamped("backgroundPadding", 0.0, 200.0, 8.0),
+                radius: c.clamped("backgroundRadius", 0.0, 200.0, 8.0),
+            }),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.stroke.is_some() || self.shadow.is_some() || self.background.is_some()
+    }
+}
+
+/// A rectangle with round corners, as Canvas `arcTo` draws it.
+fn rounded_rect(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path> {
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let r = radius.max(0.0).min(w / 2.0).min(h / 2.0);
+    if r <= 0.0 {
+        return Some(PathBuilder::from_rect(Rect::from_xywh(x, y, w, h)?));
+    }
+    let k = r * 0.552_284_8;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
 }
 
 // ---------------------------------------------------------------- media

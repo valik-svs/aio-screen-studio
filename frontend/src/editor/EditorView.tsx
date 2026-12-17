@@ -28,6 +28,8 @@ interface Props {
   onIrlChange: (active: boolean) => void;
   onImportAsset: (themeId: string, file: File, kind: string) => Promise<ThemeAsset | null>;
   onDraftChange: (dirty: boolean) => void;
+  /** Opens the settings at the fonts the user added. */
+  onManageFonts: () => void;
 }
 
 
@@ -41,6 +43,7 @@ export function EditorView({
   onIrlChange,
   onImportAsset,
   onDraftChange,
+  onManageFonts,
 }: Props) {
   const draft = useThemeDraft(saved, onPersist);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -606,6 +609,7 @@ export function EditorView({
             onPatchContent={(patch) => draft.patchContent(selectedLayer.id, patch)}
             onImportMedia={(file) => void importMedia(file)}
             onImportMask={(file) => void importMask(file)}
+            onManageFonts={onManageFonts}
           />
         )}
       </div>

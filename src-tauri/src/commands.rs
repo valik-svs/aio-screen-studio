@@ -118,6 +118,33 @@ pub fn playback_status(state: State<AppState>) -> Result<crate::playback::Playba
     Ok(crate::playback::status(&playback))
 }
 
+/// The fonts added in the settings.
+#[tauri::command]
+pub fn list_fonts(app: tauri::AppHandle) -> Result<Vec<crate::fonts::UserFont>, String> {
+    crate::fonts::list(&app)
+}
+
+/// Copies a font file into the app's fonts folder; the daemon reloads its fonts.
+#[tauri::command]
+pub fn import_font(app: tauri::AppHandle, name: String, bytes: Vec<u8>) -> Result<crate::fonts::UserFont, String> {
+    let font = crate::fonts::import(&app, &name, &bytes)?;
+    replay_in_background(&app, None);
+    Ok(font)
+}
+
+/// One font's bytes, raw, for the window to register it.
+#[tauri::command]
+pub fn read_font(app: tauri::AppHandle, file: String) -> Result<tauri::ipc::Response, String> {
+    crate::fonts::read(&app, &file).map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+pub fn remove_font(app: tauri::AppHandle, file: String) -> Result<(), String> {
+    crate::fonts::remove(&app, &file)?;
+    replay_in_background(&app, None);
+    Ok(())
+}
+
 /// Lets the daemon pick up a change to what it is drawing, off the caller's thread.
 fn replay_in_background(app: &tauri::AppHandle, theme_id: Option<String>) {
     let app = app.clone();

@@ -101,7 +101,8 @@ impl Renderer {
         Self {
             theme,
             rotation: rotation % 360 / 90 * 90,
-            fonts: Fonts::new(),
+            // Themes live in <data>/themes/<id>; the user's fonts in <data>/fonts.
+            fonts: Fonts::with_user_fonts(dir.parent().and_then(|themes| themes.parent()).map(|data| data.join("fonts")).as_deref()),
             media: MediaCache::new(dir),
             anims: HashMap::new(),
             pool: Vec::new(),

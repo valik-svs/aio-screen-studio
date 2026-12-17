@@ -12,6 +12,8 @@ import {
   type ThemeLayer,
 } from "./themeDocument";
 import { resolveDynamicText } from "./textVariables";
+import { hasTextEffects, readTextEffects } from "./textEffects";
+import { userFontsReady } from "./fonts";
 import { isPlayable, peekMediaDrawable, preloadMedia } from "./mediaManager";
 import { luminanceMask } from "./maskConversions";
 import { audioBands, audioLevel, audioSourceActive } from "./audioLevel";
@@ -82,48 +84,161 @@ function drawTextLayer(
   const rawText = typeof layer.content.text === "string" ? layer.content.text : "";
   if (!rawText) return;
   const text = resolveDynamicText(rawText, new Date(), snapshot);
-
   const width = layer.transform.width;
   const height = layer.transform.height;
+  const effects = readTextEffects(layer.content);
 
-  // Clip to layer boundary
-  ctx.beginPath();
-  ctx.rect(0, 0, width, height);
-  ctx.clip();
+  if (!hasTextEffects(effects)) {
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    ctx.clip();
+    const block = layoutText(ctx, layer, text);
+    paintText(ctx, block, null);
+    return;
+  }
 
+  // With effects the layer is drawn on a canvas of its own, in its own
+  // coordinates, and placed once. The shadow then turns with the layer, as it
+  // does in the daemon, and a half-transparent layer fades as one picture.
+  const m = ctx.getTransform();
+  const scale = Math.max(0.01, Math.hypot(m.a, m.b));
+  const pw = Math.max(1, Math.ceil(width * scale));
+  const ph = Math.max(1, Math.ceil(height * scale));
+  const layerCanvas = textCanvas(0, pw, ph);
+  const lc = layerCanvas.getContext("2d")!;
+  lc.setTransform(scale, 0, 0, scale, 0, 0);
+  const block = layoutText(lc, layer, text);
+  const stroke = effects.stroke.enabled && effects.stroke.width > 0 ? effects.stroke : null;
+
+  if (effects.background.enabled && block.ink) {
+    const grow = (stroke?.width ?? 0) + effects.background.padding;
+    const { left, top, right, bottom } = block.ink;
+    lc.fillStyle = effects.background.color;
+    roundedRect(lc, left - grow, top - grow, right - left + grow * 2, bottom - top + grow * 2, effects.background.radius);
+    lc.fill();
+  }
+
+  if (effects.shadow.enabled) {
+    // The shadow belongs to the letters, outline included, never the plate.
+    const glyphs = textCanvas(1, pw, ph);
+    const gc = glyphs.getContext("2d")!;
+    gc.setTransform(scale, 0, 0, scale, 0, 0);
+    paintText(gc, layoutText(gc, layer, text), stroke);
+    lc.save();
+    lc.setTransform(1, 0, 0, 1, 0, 0);
+    lc.shadowColor = effects.shadow.color;
+    lc.shadowBlur = effects.shadow.blur * scale;
+    lc.shadowOffsetX = effects.shadow.offsetX * scale;
+    lc.shadowOffsetY = effects.shadow.offsetY * scale;
+    lc.drawImage(glyphs, 0, 0);
+    lc.restore();
+  } else {
+    paintText(lc, block, stroke);
+  }
+
+  ctx.drawImage(layerCanvas, 0, 0, pw, ph, 0, 0, pw / scale, ph / scale);
+}
+
+interface TextBlock {
+  lines: { text: string; x: number; y: number }[];
+  /** Union of the letters' own outlines, in layer coordinates. */
+  ink: { left: number; top: number; right: number; bottom: number } | null;
+  color: string;
+}
+
+/** Sets the font on `ctx` and places the wrapped lines in the layer box. */
+function layoutText(ctx: CanvasRenderingContext2D, layer: ThemeLayer, text: string): TextBlock {
+  const width = layer.transform.width;
+  const height = layer.transform.height;
   const fontSize = typeof layer.content.fontSize === "number" ? layer.content.fontSize : 22;
   const fontFamily = typeof layer.content.fontFamily === "string" ? layer.content.fontFamily : "Segoe UI, sans-serif";
   const fontWeight = layer.content.bold ? "bold " : "";
   const fontStyle = layer.content.italic ? "italic " : "";
-  const textColor = typeof layer.content.color === "string" ? layer.content.color : "#ffffff";
+  const color = typeof layer.content.color === "string" ? layer.content.color : "#ffffff";
   const align = (typeof layer.content.align === "string" ? layer.content.align : "center") as CanvasTextAlign;
 
   ctx.font = `${fontStyle}${fontWeight}${fontSize}px ${fontFamily}`;
-  ctx.fillStyle = textColor;
   ctx.textAlign = align;
   ctx.textBaseline = "middle";
 
   const padding = 6;
   const usableWidth = Math.max(1, width - padding * 2);
-  const lines = wrapText(ctx, text, usableWidth);
+  const wrapped = wrapText(ctx, text, usableWidth);
   const lineHeight = fontSize * 1.25;
-  const totalTextHeight = lines.length * lineHeight;
-
+  const totalTextHeight = wrapped.length * lineHeight;
   const startY = Math.max(padding + lineHeight / 2, (height - totalTextHeight) / 2 + lineHeight / 2);
+  const x = align === "center" ? width / 2 : align === "right" ? width - padding : padding;
 
-  let x = padding;
-  if (align === "center") {
-    x = width / 2;
-  } else if (align === "right") {
-    x = width - padding;
-  }
-
-  lines.forEach((line, index) => {
+  const lines: TextBlock["lines"] = [];
+  let ink: TextBlock["ink"] = null;
+  wrapped.forEach((line, index) => {
     const y = startY + index * lineHeight;
-    if (y + lineHeight / 2 <= height + padding) {
-      ctx.fillText(line, x, y);
-    }
+    if (y + lineHeight / 2 > height + padding) return;
+    lines.push({ text: line, x, y });
+    if (!line.trim()) return;
+    const m = ctx.measureText(line);
+    const box = {
+      left: x - m.actualBoundingBoxLeft,
+      right: x + m.actualBoundingBoxRight,
+      top: y - m.actualBoundingBoxAscent,
+      bottom: y + m.actualBoundingBoxDescent,
+    };
+    ink = ink
+      ? {
+          left: Math.min(ink.left, box.left),
+          right: Math.max(ink.right, box.right),
+          top: Math.min(ink.top, box.top),
+          bottom: Math.max(ink.bottom, box.bottom),
+        }
+      : box;
   });
+  return { lines, ink, color };
+}
+
+/** Outline first, under the fill, so the letters keep their own width. */
+function paintText(ctx: CanvasRenderingContext2D, block: TextBlock, stroke: { color: string; width: number } | null) {
+  if (stroke) {
+    ctx.save();
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = stroke.width * 2;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    for (const line of block.lines) ctx.strokeText(line.text, line.x, line.y);
+    ctx.restore();
+  }
+  ctx.fillStyle = block.color;
+  for (const line of block.lines) ctx.fillText(line.text, line.x, line.y);
+}
+
+function roundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, radius: number) {
+  const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+const textCanvases: HTMLCanvasElement[] = [];
+
+/** A cleared canvas of the given size for the text effects, reused between frames. */
+function textCanvas(index: number, width: number, height: number): HTMLCanvasElement {
+  let canvas = textCanvases[index];
+  if (!canvas) {
+    canvas = document.createElement("canvas");
+    textCanvases[index] = canvas;
+  }
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  } else {
+    const c = canvas.getContext("2d")!;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, width, height);
+  }
+  return canvas;
 }
 
 function drawableSize(drawable: CanvasImageSource): { width: number; height: number } | null {
@@ -1152,6 +1267,8 @@ export function renderThemeThumbnail(theme: ThemeDocument): string {
  * keeps the first frame after a restart as cheap as the rest.
  */
 export async function preloadThemeMedia(theme: ThemeDocument): Promise<void> {
+  // A font the user added must be registered before any text is drawn in it.
+  await userFontsReady();
   const assets = new Map<string, string>();
   for (const layer of theme.layers) {
     if (!layer.visible) continue;
