@@ -2,13 +2,14 @@
 name = "aio-screen-daemon"
 version = "0.1.0"
 edition = "2021"
-description = "AIO Screen Studio daemon: owns the F1C200s LCD, runs FFmpeg H.264 encoding, aggregates system telemetry, serves an IPC socket."
+description = "AIO Screen Studio daemon: owns the F1C200s LCD, encodes H.264 in-process (OpenH264), aggregates system telemetry, serves an IPC socket."
 
 [[bin]]
 name = "aio-screen-daemon"
 path = "src/main.rs"
 
 [dependencies]
+openh264 = "0.9.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serialport = "4"

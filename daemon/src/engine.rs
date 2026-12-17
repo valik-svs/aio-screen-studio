@@ -1,6 +1,6 @@
-//! Streaming engine: owns the FFmpeg encoder and pumps RGBA frames into it.
+//! Streaming engine: owns the H.264 encoder and pumps RGBA frames into it.
 //!
-//! Frames arrive from the IPC layer; this thread writes them to ffmpeg stdin at
+//! Frames arrive from the IPC layer; this thread encodes them at
 //! a fixed cadence. When no fresh frame arrives (window minimized, paused), the
 //! last keyframe is re-sent so the panel doesn't blank.
 
@@ -11,11 +11,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::device::Device;
-use crate::ffmpeg::FfmpegEncoder;
+use crate::encoder::H264Encoder;
 
 pub enum StreamMsg {
     Frame(Vec<u8>),    // RGBA8, SIZE*SIZE*4 bytes
-    ForceKeyframe,     // respawn ffmpeg → fresh SPS/PPS/IDR
+    ForceKeyframe,     // next frame is SPS/PPS/IDR
 }
 
 pub struct StreamHandle {
@@ -75,19 +75,18 @@ fn run(
     // paid by dropping a frame every few seconds.
     let mut next = Instant::now();
     let last_keyframe: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-    let mut encoder: Option<FfmpegEncoder> = None;
+    let mut encoder: Option<H264Encoder> = None;
     // The most recent picture, re-encoded on an idle tick to hold the image.
     let mut last_frame: Option<Vec<u8>> = None;
 
     let make_encoder = |device: &Arc<Mutex<Option<Device>>>,
                         last_keyframe: &Arc<Mutex<Vec<u8>>>,
                         stop: &Arc<AtomicBool>|
-     -> Option<FfmpegEncoder> {
-        match FfmpegEncoder::spawn(device.clone(), last_keyframe.clone(), fps, bitrate, stop.clone())
-        {
+     -> Option<H264Encoder> {
+        match H264Encoder::new(device.clone(), last_keyframe.clone(), fps, bitrate, stop.clone()) {
             Ok(e) => Some(e),
             Err(e) => {
-                eprintln!("[aio-stream] ffmpeg spawn failed: {e}");
+                eprintln!("[aio-stream] encoder init failed: {e}");
                 None
             }
         }
@@ -114,14 +113,16 @@ fn run(
                 }
                 if let Some(enc) = encoder.as_mut() {
                     if let Err(e) = enc.encode_frame(&rgba) {
-                        eprintln!("[aio-stream] ffmpeg write failed: {e}");
-                        encoder = None; // respawn on next frame
+                        eprintln!("[aio-stream] encode failed: {e}");
+                        encoder = None; // a fresh encoder on the next frame
                     }
                 }
                 last_frame = Some(rgba);
             }
             Some(StreamMsg::ForceKeyframe) => {
-                encoder = None; // respawn ffmpeg → fresh SPS/PPS/IDR
+                if let Some(enc) = encoder.as_mut() {
+                    enc.force_keyframe();
+                }
             }
             None => {
                 // No fresh frame: encode the previous one again, so the panel
@@ -136,7 +137,7 @@ fn run(
                 // that changed nothing is 15 bytes.
                 if let (Some(rgba), Some(enc)) = (last_frame.as_ref(), encoder.as_mut()) {
                     if let Err(e) = enc.encode_frame(rgba) {
-                        eprintln!("[aio-stream] ffmpeg write failed (hold): {e}");
+                        eprintln!("[aio-stream] encode failed (hold): {e}");
                         encoder = None;
                     }
                 }

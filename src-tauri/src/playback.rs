@@ -17,7 +17,7 @@ pub struct PlaybackState {
     pub previewing: bool,
     pub paused: bool,
     /// The daemon's encoder is running. Starting it again tears the current one
-    /// down and spawns a new ffmpeg, which is what put garbage on the panel.
+    /// down and starts a new encoder, which is what put garbage on the panel.
     pub streaming: bool,
 }
 

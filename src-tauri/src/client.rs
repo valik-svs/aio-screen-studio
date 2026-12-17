@@ -42,7 +42,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// The stream contract this build of the app expects from the daemon.
 /// It must match the daemons own STREAM_CONTRACT string.
-const STREAM_CONTRACT: &str = "h264-baseline-gop10-30fps-5m-v8";
+const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v9";
 
 pub struct DaemonClient {
     stream: Mutex<Option<TcpStream>>,
@@ -270,17 +270,6 @@ fn spawn_daemon() -> bool {
             continue;
         }
         let mut cmd = std::process::Command::new(&path);
-        let mut paths = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                // Installed layout: Tauri puts bundled files under resources/.
-                paths.push(dir.join("resources/tools/ffmpeg"));
-                paths.push(dir.join("tools/ffmpeg"));
-            }
-        }
-        paths.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tools/ffmpeg"));
-        if let Some(existing) = std::env::var_os("PATH") { paths.extend(std::env::split_paths(&existing)); }
-        if let Ok(path) = std::env::join_paths(paths) { cmd.env("PATH", path); }
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());

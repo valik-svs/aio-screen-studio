@@ -41,8 +41,7 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../daemon/target/release/aio-screen-daemon.exe": "aio-screen-daemon.exe",
-      "../tools/ffmpeg/": "tools/ffmpeg/"
+      "../daemon/target/release/aio-screen-daemon.exe": "aio-screen-daemon.exe"
     },
     "windows": {
       "nsis": {

@@ -156,7 +156,7 @@ fn dispatch(state: &DaemonState, mtype: u8, payload: &[u8]) -> Option<serde_json
             Ok(json!(null))
         }
         CMD_SHUTDOWN => {
-            // Graceful: stop the encoder (kills ffmpeg), release the device,
+            // Graceful: stop the encoder, release the device,
             // acknowledge, then signal the main loop to exit.
             stop_stream(state);
             *state.device.lock().unwrap() = None;
@@ -192,12 +192,12 @@ fn dispatch(state: &DaemonState, mtype: u8, payload: &[u8]) -> Option<serde_json
 }
 
 fn parse_start(payload: &[u8]) -> (u32, u32) {
-    let default = (crate::ffmpeg::DEFAULT_FPS, crate::ffmpeg::SAFE_BITRATE);
+    let default = (crate::encoder::DEFAULT_FPS, crate::encoder::SAFE_BITRATE);
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) else {
         return default;
     };
-    let fps = v.get("fps").and_then(|x| x.as_u64()).unwrap_or(crate::ffmpeg::DEFAULT_FPS as u64) as u32;
-    let bitrate = v.get("bitrate").and_then(|x| x.as_u64()).unwrap_or(crate::ffmpeg::DEFAULT_BITRATE as u64) as u32;
+    let fps = v.get("fps").and_then(|x| x.as_u64()).unwrap_or(crate::encoder::DEFAULT_FPS as u64) as u32;
+    let bitrate = v.get("bitrate").and_then(|x| x.as_u64()).unwrap_or(crate::encoder::DEFAULT_BITRATE as u64) as u32;
     (fps, bitrate)
 }
 
@@ -210,7 +210,7 @@ fn snapshot(state: &DaemonState) -> serde_json::Value {
     match guard.as_ref() {
         Some(d) => json!({
             "daemon_version": env!("CARGO_PKG_VERSION"),
-            "stream_contract": crate::ffmpeg::STREAM_CONTRACT,
+            "stream_contract": crate::encoder::STREAM_CONTRACT,
             "connected": true,
             "port": d.name(),
             "firmware": d.firmware,
@@ -220,7 +220,7 @@ fn snapshot(state: &DaemonState) -> serde_json::Value {
         }),
         None => json!({
             "daemon_version": env!("CARGO_PKG_VERSION"),
-            "stream_contract": crate::ffmpeg::STREAM_CONTRACT,
+            "stream_contract": crate::encoder::STREAM_CONTRACT,
             "connected": false,
             "port": device::find_port(),
             "firmware": null,

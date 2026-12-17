@@ -19,10 +19,6 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
-    env:
-      # The portable FFmpeg the daemon spawns. It is too large for git, so it
-      # lives as an asset on the `deps` release of this repository.
-      FFMPEG_ASSET: ffmpeg-N-113626-g106527d2e5-20240213-win64.zip
     steps:
       - uses: actions/checkout@v7
 
@@ -47,15 +43,6 @@ jobs:
           if ("v$version" -ne "${{ github.ref_name }}") {
             throw "Tag ${{ github.ref_name }} does not match tauri.conf.json version $version"
           }
-
-      - name: Fetch FFmpeg
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download deps --pattern $env:FFMPEG_ASSET --dir $env:RUNNER_TEMP
-          Expand-Archive "$env:RUNNER_TEMP/$env:FFMPEG_ASSET" -DestinationPath tools/ffmpeg -Force
-          if (-not (Test-Path tools/ffmpeg/ffmpeg.exe)) { throw "ffmpeg.exe missing after unpacking" }
 
       - name: Build the frontend
         # Tauri embeds frontend/dist at compile time, so even `cargo test` needs it.

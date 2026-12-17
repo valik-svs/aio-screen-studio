@@ -1,11 +1,11 @@
-//! AIO Screen Studio daemon — owns the F1C200s LCD and the FFmpeg encoder, and
+//! AIO Screen Studio daemon — owns the F1C200s LCD and the H.264 encoder, and
 //! serves a local IPC socket. The Tauri UI (and future capture tools) connect as
 //! clients; the daemon is the single owner of the serial port and the encoder.
 
 mod cpu_temp;
 mod device;
 mod engine;
-mod ffmpeg;
+mod encoder;
 mod ipc;
 mod protocol;
 mod telemetry;
