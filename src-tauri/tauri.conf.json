@@ -44,6 +44,11 @@
       "../daemon/target/release/aio-screen-daemon.exe": "aio-screen-daemon.exe",
       "../tools/ffmpeg/": "tools/ffmpeg/"
     },
+    "windows": {
+      "nsis": {
+        "installerHooks": "./installer-hooks.nsh"
+      }
+    },
     "publisher": "AIO Screen Studio",
     "shortDescription": "Layer editor for the AIO display"
   }
