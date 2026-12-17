@@ -8,6 +8,13 @@ import { LayerTypeDialog, layerTypeIcon } from "./LayerTypeDialog";
 import { mediaKindForFile } from "../mediaManager";
 import { t } from "../i18n";
 import { LIVE_FPS, startLiveClock, stopLiveClock, subscribeLiveClock } from "../liveClock";
+import { GestureContext } from "./controls";
+
+/** Fields whose typing is one undo step per visit, not one per keystroke. */
+function isTypingField(target: EventTarget): boolean {
+  if (target instanceof HTMLTextAreaElement) return true;
+  return target instanceof HTMLInputElement && (target.type === "text" || target.type === "search");
+}
 
 interface Props {
   saved: ThemeDocument;
@@ -47,6 +54,53 @@ export function EditorView({
   const [dropTarget, setDropTarget] = useState<string | null>(null);
 
   useEffect(() => onDraftChange(draft.dirty), [draft.dirty, onDraftChange]);
+
+  /**
+   * Gestures, so that one action is one undo step: a press of the mouse up to
+   * its release (a slider drag, a resize on the canvas, a drag on the colour
+   * wheel), and the typing done in one visit to a text field. A press closes an
+   * open typing gesture first, or the next drag would be folded into it.
+   */
+  const pointerGesture = useRef(false);
+  const typingGesture = useRef(false);
+  const { beginGesture, endGesture } = draft;
+  useEffect(() => {
+    const release = () => {
+      if (!pointerGesture.current) return;
+      pointerGesture.current = false;
+      endGesture();
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      window.removeEventListener("blur", release);
+    };
+  }, [endGesture]);
+  const gestureHandlers = {
+    onPointerDownCapture: () => {
+      if (typingGesture.current) {
+        typingGesture.current = false;
+        endGesture();
+      }
+      if (pointerGesture.current) return;
+      pointerGesture.current = true;
+      beginGesture();
+    },
+    onFocusCapture: (event: React.FocusEvent) => {
+      if (!isTypingField(event.target) || typingGesture.current) return;
+      typingGesture.current = true;
+      beginGesture();
+    },
+    onBlurCapture: (event: React.FocusEvent) => {
+      if (!isTypingField(event.target) || !typingGesture.current) return;
+      typingGesture.current = false;
+      endGesture();
+    },
+  };
+  const gestureApi = { begin: beginGesture, end: endGesture };
   useEffect(() => setSelectedIds([]), [saved.id]);
 
   /**
@@ -188,10 +242,12 @@ export function EditorView({
         </button>
       </header>
 
+      <GestureContext.Provider value={gestureApi}>
       <div
         className="editor-grid"
         data-layers-open={layersOpen}
         data-properties-open={Boolean(selectedLayer && propertiesOpen)}
+        {...gestureHandlers}
       >
         <button
           type="button"
@@ -418,6 +474,7 @@ export function EditorView({
           />
         )}
       </div>
+      </GestureContext.Provider>
 
       {(error || draft.error) && (
         <p className="field-error" role="alert">

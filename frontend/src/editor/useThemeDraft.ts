@@ -44,6 +44,9 @@ export interface ThemeDraft {
   rename: (name: string) => void;
   undo: () => void;
   redo: () => void;
+  /** Opens a gesture: until the matching endGesture, edits make one undo step. */
+  beginGesture: () => void;
+  endGesture: () => void;
   save: () => Promise<boolean>;
   discard: () => void;
 }
@@ -127,8 +130,33 @@ export function useThemeDraft(
     setDocument(next);
   }, []);
 
+  /**
+   * An open gesture: everything from pressing the mouse to releasing it, a run
+   * of wheel ticks, or typing into one field. Its edits are one undo step: the
+   * first records the state before the gesture, the rest record nothing.
+   * Without this a slider drag or a resize on the canvas left dozens of steps.
+   */
+  const gestureRef = useRef<{ depth: number; recorded: boolean }>({ depth: 0, recorded: false });
+
+  const beginGesture = useCallback(() => {
+    const gesture = gestureRef.current;
+    if (gesture.depth === 0) gesture.recorded = false;
+    gesture.depth += 1;
+  }, []);
+
+  const endGesture = useCallback(() => {
+    const gesture = gestureRef.current;
+    gesture.depth = Math.max(0, gesture.depth - 1);
+    if (gesture.depth === 0) gesture.recorded = false;
+  }, []);
+
   const rememberPast = useCallback((entry: ThemeDocument | null) => {
     if (!entry) return;
+    const gesture = gestureRef.current;
+    if (gesture.depth > 0) {
+      if (gesture.recorded) return;
+      gesture.recorded = true;
+    }
     pastRef.current = [...pastRef.current, entry].slice(-60);
     setPast(pastRef.current);
     futureRef.current = [];
@@ -381,6 +409,8 @@ export function useThemeDraft(
     rename,
     undo,
     redo,
+    beginGesture,
+    endGesture,
     save,
     discard,
   };

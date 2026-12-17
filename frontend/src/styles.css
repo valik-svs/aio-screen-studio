@@ -419,14 +419,10 @@ h2 { font-size: 20px; font-weight: 600; margin: 0; }
 .properties textarea { height: auto; padding: 8px 10px; resize: vertical; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
 .colour-field input { height: 32px; padding: 2px; }
-.metric-colors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
-.metric-colors .colour-field { min-width: 0; }
-.metric-colors .colour-field input { width: 100%; height: 34px; padding: 3px; cursor: pointer; }
 .metric-scale { display: grid; gap: var(--s2); padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-control); background: var(--background); }
 .metric-scale > summary { font-size: 11px; letter-spacing: 0; text-transform: none; }
 .metric-scale > .hint { margin: 0; }
 .animation-hint { margin: 0; line-height: 1.45; }
-.animation-color input { width: 100%; height: 36px; cursor: pointer; }
 .animation-direction { width: 100%; }
 .animation-direction button { flex: 1; width: auto; }
 /* The label keeps a column of its own and never wraps: at this width "Opacity
@@ -437,9 +433,6 @@ h2 { font-size: 20px; font-weight: 600; margin: 0; }
 .slider-field output { flex: 0 0 auto; min-width: 46px; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
 /* The slider takes the row and the three buttons drop below it, right aligned.
    Sharing one line left them squeezed against the value in a 300px column. */
-.rotation-row { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; }
-.rotation-row .slider-field { flex: 1 1 100%; }
-.rotation-row .icon-action:first-of-type { margin-left: auto; }
 /* The three rotation buttons keep one size whether they hold an icon or a
    label, so the middle one lines up with the two beside it. */
 .icon-action-label { font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
@@ -475,3 +468,77 @@ h2 { font-size: 20px; font-weight: 600; margin: 0; }
 .file-button-on { border-color: var(--accent); }
 .hint { margin: 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
 .warning { margin: 0; font-size: 11px; color: #e0b057; }
+
+/* ---- Properties panel controls (editor/controls.tsx) ---- */
+
+/* A number field: the handle on the left is dragged to change the value, its
+   letter (if any) sits over a ↔ so that it reads as something to pull. */
+.scrub { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; font-size: 11px; line-height: 1.2; color: var(--muted); }
+.scrub-box { display: flex; align-items: stretch; height: var(--control-h); min-width: 0; border: 1px solid var(--border); border-radius: var(--r-control); background: var(--background); overflow: hidden; }
+.scrub-box:focus-within, .scrub-box-active { border-color: var(--accent); }
+.scrub-box input { flex: 1 1 auto; min-width: 0; width: 100%; height: 100%; padding: 0 var(--s1) 0 6px; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.scrub-box em { align-self: center; padding-right: 7px; font-style: normal; font-size: 11px; color: var(--muted); }
+.scrub-handle { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; width: 22px; border-right: 1px solid var(--border); color: var(--muted); cursor: ew-resize; user-select: none; touch-action: none; }
+.scrub-handle b { font-size: 11px; font-weight: 600; line-height: 1; color: var(--text); }
+.scrub-handle svg { margin-top: 1px; opacity: .7; }
+.scrub-handle-icon svg { margin-top: 0; }
+.scrub-handle:hover, .scrub-box-active .scrub-handle { background: var(--selected); color: var(--accent); }
+.scrub-handle:hover svg, .scrub-box-active .scrub-handle svg { opacity: 1; }
+.scrub-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* A slider row: name, slider, editable value, reset. */
+.slider-row { display: grid; grid-template-columns: 76px minmax(0, 1fr) 76px 24px; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+.slider-row-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slider-row input[type="range"] { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
+.slider-row .scrub-box { height: 28px; }
+.reset-button { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); visibility: hidden; }
+.reset-button[data-visible="true"] { visibility: visible; }
+.reset-button:hover { background: var(--selected); color: var(--text); }
+
+/* Segmented choices. */
+.segmented { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: var(--r-control); background: var(--background); }
+.segmented button { flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.segmented button:hover { color: var(--text); }
+.segmented button[aria-checked="true"] { background: var(--selected); color: var(--text); font-weight: 600; }
+
+/* A section that folds. */
+.section-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 0; border: 0; background: transparent; color: var(--muted); text-align: left; }
+.section-toggle .group-title { margin-top: 0; }
+.section-toggle:hover, .section-toggle:hover .group-title { color: var(--text); }
+.section-chevron { flex: 0 0 auto; transition: transform .15s; }
+.properties-group[data-open="false"] .section-chevron { transform: rotate(-90deg); }
+.section-summary { margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* Placement. */
+.placement-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+.placement-tools { display: flex; align-items: flex-start; gap: var(--s2); }
+.placement-tools .align-grid { margin-right: auto; }
+.align-grid { display: grid; grid-template-columns: repeat(3, 26px); gap: 3px; }
+.align-grid button { display: inline-grid; place-items: center; width: 26px; height: 22px; padding: 0; border: 1px solid var(--border); border-radius: 5px; background: var(--background); color: var(--muted); }
+.align-grid button:hover { border-color: var(--accent); color: var(--text); }
+
+/* Colour. */
+.color-field { display: flex; flex-direction: column; gap: var(--s2); }
+.color-row { display: grid; grid-template-columns: 76px 32px minmax(0, 1fr); align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+.color-row-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.color-swatch { position: relative; width: 32px; height: 32px; padding: 3px; border: 1px solid var(--border); border-radius: var(--r-control); background: repeating-conic-gradient(#808080 0 25%, #c0c0c0 0 50%) 0 0 / 10px 10px; background-clip: content-box; }
+.color-swatch > span { display: block; width: 100%; height: 100%; border-radius: 5px; }
+.color-swatch:hover, .color-swatch[aria-expanded="true"] { border-color: var(--accent); }
+.color-swatch-small { width: 22px; height: 22px; padding: 2px; border-radius: 6px; }
+.color-swatch-small > span { border-radius: 4px; }
+.color-hex-hash { align-self: center; padding-left: 8px; color: var(--muted); font-size: 12px; }
+.color-hex input { padding-left: 2px; text-transform: lowercase; font-family: Consolas, monospace; }
+.color-popover { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3); border: 1px solid var(--border); border-radius: var(--r-control); background: var(--background); }
+.color-popover-top { display: flex; align-items: center; gap: var(--s3); }
+.color-popover-side { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: var(--s2); }
+.color-popover-side .slider-row { grid-template-columns: minmax(0, 1fr); }
+.color-popover-side .slider-row > :not(input) { display: none; }
+.color-popover-side .slider-row .slider-row-label { display: block; }
+.color-preview { display: flex; height: 28px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: repeating-conic-gradient(#808080 0 25%, #c0c0c0 0 50%) 0 0 / 10px 10px; }
+.color-preview span { flex: 1 1 0; }
+.color-channels { display: flex; flex-direction: column; gap: 4px; }
+.color-channels .slider-row { grid-template-columns: 14px minmax(0, 1fr) 76px 24px; }
+.color-swatches { display: flex; flex-wrap: wrap; gap: 5px; }
+.color-wheel { position: relative; flex: 0 0 auto; border-radius: 50%; cursor: crosshair; touch-action: none; }
+.color-wheel canvas { display: block; border-radius: 50%; }
+.color-wheel-marker { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, .6); pointer-events: none; }

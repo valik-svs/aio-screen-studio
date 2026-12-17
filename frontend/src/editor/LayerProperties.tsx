@@ -2,12 +2,31 @@ import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  Activity,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowDown,
+  ArrowDownLeft,
+  ArrowDownRight,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpLeft,
+  ArrowUpRight,
+  ChartLine,
+  CircleGauge,
+  Link2,
+  LocateFixed,
   Pause,
   Play,
+  RectangleHorizontal,
   Repeat,
   RotateCcw,
   RotateCw,
+  Unlink2,
 } from "lucide-react";
+import { ColorField, ScrubField, Section, Segmented, SliderField } from "./controls";
 import {
   LCD_CANVAS_SIZE,
   readAnimationConfig,
@@ -62,6 +81,18 @@ const ANIMATION_CONTROLS = {
   ripples: { density: "Rings", scale: "Ripple size", hint: "Soft rings expand out from the centre." },
   aurora: { density: "Ribbons", scale: "Ribbon width", hint: "Layered ribbons flow across the display." },
 } as const;
+
+const ALIGNMENTS = [
+  { x: 0, y: 0, label: "Top left", Icon: ArrowUpLeft },
+  { x: 1, y: 0, label: "Top centre", Icon: ArrowUp },
+  { x: 2, y: 0, label: "Top right", Icon: ArrowUpRight },
+  { x: 0, y: 1, label: "Middle left", Icon: ArrowLeft },
+  { x: 1, y: 1, label: "Centre on the screen", Icon: LocateFixed },
+  { x: 2, y: 1, label: "Middle right", Icon: ArrowRight },
+  { x: 0, y: 2, label: "Bottom left", Icon: ArrowDownLeft },
+  { x: 1, y: 2, label: "Bottom centre", Icon: ArrowDown },
+  { x: 2, y: 2, label: "Bottom right", Icon: ArrowDownRight },
+] as const;
 
 /**
  * Play, restart, loop and speed for anything with a timeline.
@@ -122,83 +153,31 @@ function PlaybackControls({
           <Repeat size={15} aria-hidden="true" />
         </button>
       </div>
-      <Slider
+      <SliderField
         label="Speed"
         value={Number(layer.content.speed ?? 1)}
         min={0.25}
         max={4}
         step={0.05}
-        format={(value) => `${value.toFixed(2)}×`}
+        decimals={2}
+        unit="×"
+        defaultValue={1}
         onChange={(speed) => onPatchContent({ speed })}
       />
     </>
   );
 }
 
-function NumberField({
-  label,
-  value,
-  min,
-  max,
-  step = 1,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min?: number;
-  max?: number;
-  step?: number;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <label className="field">
-      <span>{t(label)}</span>
-      <input
-        type="number"
-        value={Number.isFinite(value) ? value : 0}
-        min={min}
-        max={max}
-        step={step}
-        onChange={(event) => {
-          const next = Number(event.currentTarget.value);
-          if (Number.isFinite(next)) onChange(next);
-        }}
-      />
-    </label>
-  );
-}
-
-function Slider({
-  label,
-  value,
-  min,
-  max,
-  step,
-  format,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  format?: (value: number) => string;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <label className="slider-field">
-      <span>{t(label)}</span>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(event) => onChange(Number(event.currentTarget.value))}
-      />
-      <output>{format ? format(value) : value.toFixed(2)}</output>
-    </label>
-  );
+/** Theme colours, offered first in every colour picker of the theme. */
+function themeColors(theme: ThemeDocument): string[] {
+  const colors: string[] = [];
+  for (const layer of theme.layers) {
+    const filter = readColorFilter(layer.content);
+    for (const value of [layer.content.color, layer.content.track, filter.enabled ? filter.color : null]) {
+      if (typeof value === "string" && value.startsWith("#")) colors.push(value);
+    }
+  }
+  return colors;
 }
 
 /** The scope switch shared by masks and corrections. */
@@ -267,6 +246,18 @@ export function LayerProperties({
   const [pickerSnapshot, setPickerSnapshot] = useState<{ bounds: Region; payload: ArrayBuffer } | null>(null);
   const [pickerBusy, setPickerBusy] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
+  const palette = themeColors(theme);
+  // Whether width and height change together. A view setting, not part of the
+  // theme; a round dial is always kept square by the canvas anyway.
+  const [aspectLocked, setAspectLocked] = useState(false);
+  function resize(side: "width" | "height", size: number): Partial<ThemeLayer["transform"]> {
+    if (!aspectLocked) return { [side]: size };
+    const { width, height } = layer.transform;
+    const ratio = width / Math.max(1, height);
+    return side === "width"
+      ? { width: size, height: Math.max(1, Math.round(size / ratio)) }
+      : { height: size, width: Math.max(1, Math.round(size * ratio)) };
+  }
   // Playback lives outside the document: it is a view of the layer, not part of it.
   const [playing, setPlaying] = useState(() => isLayerPlaying(layer.id));
   useEffect(() => setPlaying(isLayerPlaying(layer.id)), [layer.id]);
@@ -376,22 +367,16 @@ export function LayerProperties({
                   <option value="Georgia, serif">Georgia</option>
                 </select>
               </label>
-              <NumberField
+              <ScrubField
                 label="Size"
                 value={Number(layer.content.fontSize ?? 28)}
                 min={8}
+                max={320}
+                unit="px"
                 onChange={(fontSize) => onPatchContent({ fontSize })}
               />
             </div>
             <div className="inline-row">
-              <label className="field colour-field">
-                <span>{t("Color")}</span>
-                <input
-                  type="color"
-                  value={String(layer.content.color ?? "#ffffff")}
-                  onChange={(event) => onPatchContent({ color: event.currentTarget.value })}
-                />
-              </label>
               <div className="toggle-group">
                 <button
                   type="button"
@@ -414,14 +399,22 @@ export function LayerProperties({
                   <button
                     key={align}
                     type="button"
+                    aria-label={t(align === "left" ? "Align left" : align === "center" ? "Align centre" : "Align right")}
+                    title={t(align === "left" ? "Align left" : align === "center" ? "Align centre" : "Align right")}
                     aria-pressed={(layer.content.align ?? "center") === align}
                     onClick={() => onPatchContent({ align })}
                   >
-                    {align === "left" ? "L" : align === "center" ? "C" : "R"}
+                    {align === "left" ? <AlignLeft size={14} /> : align === "center" ? <AlignCenter size={14} /> : <AlignRight size={14} />}
                   </button>
                 ))}
               </div>
             </div>
+            <ColorField
+              label="Color"
+              value={String(layer.content.color ?? "#ffffff")}
+              palette={palette}
+              onChange={(color) => onPatchContent({ color })}
+            />
             {/* Fifteen chips took more room than everything else in the panel
                 put together, and most of the time nothing is being inserted.
                 Folded away, with the list one click from the text it goes into. */}
@@ -518,13 +511,15 @@ export function LayerProperties({
               </button>
             </div>
             {readEffect(layer.content, "glitch").enabled && (
-              <Slider
+              <SliderField
                 label="Amount"
                 value={readEffect(layer.content, "glitch").amount}
                 min={0.05}
                 max={1}
                 step={0.05}
-                format={(value) => `${Math.round(value * 100)}%`}
+                scale={100}
+                unit="%"
+                defaultValue={0.4}
                 onChange={(amount) =>
                   onPatchContent({
                     effects: {
@@ -536,31 +531,28 @@ export function LayerProperties({
               />
             )}
             {readColorFilter(layer.content).enabled && (
-              <div className="inline-row">
-                <label className="field colour-field">
-                  <span>{t("Colour filter tint")}</span>
-                  <input
-                    type="color"
-                    value={readColorFilter(layer.content).color}
-                    onChange={(event) =>
-                      onPatchContent({
-                        colorFilter: { ...readColorFilter(layer.content), color: event.currentTarget.value },
-                      })
-                    }
-                  />
-                </label>
-                <Slider
+              <>
+                <ColorField
+                  label="Colour filter tint"
+                  value={readColorFilter(layer.content).color}
+                  palette={palette}
+                  alpha={false}
+                  onChange={(color) => onPatchContent({ colorFilter: { ...readColorFilter(layer.content), color } })}
+                />
+                <SliderField
                   label="Strength"
                   value={readColorFilter(layer.content).amount}
                   min={0.05}
                   max={1}
                   step={0.05}
-                  format={(value) => `${Math.round(value * 100)}%`}
+                  scale={100}
+                  unit="%"
+                  defaultValue={0.35}
                   onChange={(amount) =>
                     onPatchContent({ colorFilter: { ...readColorFilter(layer.content), amount } })
                   }
                 />
-              </div>
+              </>
             )}
             </>
             )}
@@ -568,8 +560,8 @@ export function LayerProperties({
         )}
 
         {layer.type === "metrics" && (
-          <div className="properties-group">
-            <span className="group-title">{t("Metric")}</span>
+          <>
+          <Section id="metric" title="Metric">
             <label className="field">
               <span>{t("Metric source")}</span>
               <select
@@ -586,29 +578,25 @@ export function LayerProperties({
                 ))}
               </select>
             </label>
-            <label className="field">
-              <span>{t("Indicator")}</span>
-              <select
-                value={String(layer.content.style ?? "circular")}
-                onChange={(event) => {
-                  const style = event.currentTarget.value;
-                  onPatchContent({ style, thickness: style === "graph" || style === "oscilloscope" ? 3 : 14 });
-                }}
-              >
-                <option value="circular">{t("Circular")}</option>
-                <option value="bar">{t("Bar")}</option>
-                <option value="graph">{t("Graph")}</option>
-                <option value="oscilloscope">{t("Oscilloscope")}</option>
-              </select>
-            </label>
+            <Segmented
+              label="Indicator"
+              value={String(layer.content.style ?? "circular")}
+              options={[
+                { value: "circular", label: "", title: "Circular", icon: <CircleGauge size={16} /> },
+                { value: "bar", label: "", title: "Bar", icon: <RectangleHorizontal size={16} /> },
+                { value: "graph", label: "", title: "Graph", icon: <ChartLine size={16} /> },
+                { value: "oscilloscope", label: "", title: "Oscilloscope", icon: <Activity size={16} /> },
+              ]}
+              onChange={(style) => onPatchContent({ style, thickness: style === "graph" || style === "oscilloscope" ? 3 : 14 })}
+            />
             <details className="metric-scale disclosure">
               <summary>{t("Sensor scale (advanced)")}</summary>
               <p className="hint">
                 {t("Leave the sensor's normal range unless you want to zoom in on a narrower band.")}
               </p>
               <div className="field-grid">
-                <NumberField label="Minimum" value={Number(layer.content.min ?? 0)} onChange={(min) => onPatchContent({ min })} />
-                <NumberField label="Maximum" value={Number(layer.content.max ?? 100)} onChange={(max) => onPatchContent({ max })} />
+                <ScrubField label="Minimum" value={Number(layer.content.min ?? 0)} onChange={(min) => onPatchContent({ min })} />
+                <ScrubField label="Maximum" value={Number(layer.content.max ?? 100)} onChange={(max) => onPatchContent({ max })} />
               </div>
               <button
                 type="button"
@@ -621,44 +609,53 @@ export function LayerProperties({
                 {t("Back to the sensor's own range")}
               </button>
             </details>
-            <div className="metric-colors">
-              <label className="field colour-field">
-                <span>{t(["graph", "oscilloscope"].includes(String(layer.content.style)) ? "Line" : "Fill")}</span>
-                <input
-                  type="color"
-                  value={String(layer.content.color ?? "#5b8cff")}
-                  onChange={(event) => onPatchContent({ color: event.currentTarget.value })}
-                />
-              </label>
-              <label className="field colour-field">
-                <span>{t(["graph", "oscilloscope"].includes(String(layer.content.style)) ? "Guide" : "Track")}</span>
-                <input
-                  type="color"
-                  value={String(layer.content.track ?? "#1d2430")}
-                  onChange={(event) => onPatchContent({ track: event.currentTarget.value })}
-                />
-              </label>
-            </div>
-            <Slider
+          </Section>
+          <Section id="metric-look" title="Look">
+            <ColorField
+              label={["graph", "oscilloscope"].includes(String(layer.content.style)) ? "Line" : "Fill"}
+              value={String(layer.content.color ?? "#5b8cff")}
+              palette={palette}
+              onChange={(color) => onPatchContent({ color })}
+            />
+            <ColorField
+              label={["graph", "oscilloscope"].includes(String(layer.content.style)) ? "Guide" : "Track"}
+              value={String(layer.content.track ?? "#1d2430")}
+              palette={palette}
+              onChange={(track) => onPatchContent({ track })}
+            />
+            <SliderField
               label={["graph", "oscilloscope"].includes(String(layer.content.style)) ? "Stroke width" : "Thickness"}
               value={Number(layer.content.thickness ?? 14)}
               min={1}
               max={["graph", "oscilloscope"].includes(String(layer.content.style)) ? 8 : 60}
               step={1}
-              format={(value) => `${Math.round(value)} px`}
+              unit="px"
+              defaultValue={["graph", "oscilloscope"].includes(String(layer.content.style)) ? 3 : 14}
               onChange={(thickness) => onPatchContent({ thickness })}
             />
             {["graph", "oscilloscope"].includes(String(layer.content.style)) && (
-              <Slider
+              <SliderField
                 label="History"
                 value={Number(layer.content.historySeconds ?? 60)}
                 min={10}
                 max={120}
                 step={5}
-                format={(value) => `${Math.round(value)} s`}
+                unit="s"
+                defaultValue={60}
                 onChange={(historySeconds) => onPatchContent({ historySeconds })}
               />
             )}
+            <SliderField
+              label="Opacity"
+              value={layer.transform.opacity}
+              min={0}
+              max={1}
+              step={0.01}
+              scale={100}
+              unit="%"
+              defaultValue={1}
+              onChange={(opacity) => onPatchTransform({ opacity })}
+            />
             <span className="group-title">{t("Digits")}</span>
             <div className="inline-row">
               <button
@@ -679,23 +676,25 @@ export function LayerProperties({
             </div>
             {layer.content.showValue !== false && (
               <div className="field-grid">
-                <NumberField
+                <ScrubField
                   label="Decimals"
                   value={Number(layer.content.decimals ?? 0)}
                   min={0}
                   max={2}
                   onChange={(decimals) => onPatchContent({ decimals })}
                 />
-                <NumberField
+                <ScrubField
                   label="Digit size"
                   value={Number(layer.content.valueSize ?? 0)}
                   min={0}
                   max={72}
+                  unit="px"
                   onChange={(valueSize) => onPatchContent({ valueSize })}
                 />
               </div>
             )}
-          </div>
+          </Section>
+          </>
         )}
 
         {layer.type === "mask" && (() => {
@@ -750,45 +749,51 @@ export function LayerProperties({
                     ))}
                   </div>
                   {mask.shape === "rectangle" && (
-                    <Slider
+                    <SliderField
                       label="Radius"
                       value={mask.radius}
                       min={0}
                       max={1}
                       step={0.05}
-                      format={(value) => `${Math.round(value * 100)}%`}
+                      scale={100}
+                      unit="%"
+                      defaultValue={0.5}
                       onChange={(radius) => onPatchContent({ radius })}
                     />
                   )}
                   {(mask.shape === "polygon" || mask.shape === "star") && (
-                    <Slider
+                    <SliderField
                       label={mask.shape === "star" ? "Points" : "Corners"}
                       value={mask.points}
                       min={3}
                       max={12}
                       step={1}
-                      format={(value) => String(Math.round(value))}
+                      defaultValue={6}
                       onChange={(points) => onPatchContent({ points: Math.round(points) })}
                     />
                   )}
                   {mask.shape === "star" && (
-                    <Slider
+                    <SliderField
                       label="Notch depth"
                       value={mask.innerRadius}
                       min={0.1}
                       max={0.9}
                       step={0.05}
-                      format={(value) => `${Math.round(value * 100)}%`}
+                      scale={100}
+                      unit="%"
+                      defaultValue={0.5}
                       onChange={(innerRadius) => onPatchContent({ innerRadius })}
                     />
                   )}
-                  <Slider
+                  <SliderField
                     label="Softness"
                     value={mask.softness}
                     min={0}
                     max={1}
                     step={0.05}
-                    format={(value) => `${Math.round(value * 100)}%`}
+                    scale={100}
+                    unit="%"
+                    defaultValue={0.15}
                     onChange={(softness) => onPatchContent({ softness })}
                   />
                 </>
@@ -824,13 +829,15 @@ export function LayerProperties({
                       {t("Transparency")}
                     </button>
                   </div>
-                  <Slider
+                  <SliderField
                     label="Softness"
                     value={mask.softness}
                     min={0}
                     max={1}
                     step={0.05}
-                    format={(value) => `${Math.round(value * 100)}%`}
+                    scale={100}
+                    unit="%"
+                    defaultValue={0.15}
                     onChange={(softness) => onPatchContent({ softness })}
                   />
                 </>
@@ -864,16 +871,17 @@ export function LayerProperties({
           return (
             <div className="properties-group">
               <span className="group-title">{t("Correction")}</span>
-              <Slider label="Brightness" value={correction.brightness} min={0} max={2} step={0.05} onChange={(brightness) => onPatchContent({ brightness })} />
-              <Slider label="Contrast" value={correction.contrast} min={0} max={2} step={0.05} onChange={(contrast) => onPatchContent({ contrast })} />
-              <Slider label="Saturation" value={correction.saturation} min={0} max={2} step={0.05} onChange={(saturation) => onPatchContent({ saturation })} />
-              <Slider
+              <SliderField label="Brightness" value={correction.brightness} min={0} max={2} step={0.05} scale={100} unit="%" defaultValue={1} onChange={(brightness) => onPatchContent({ brightness })} />
+              <SliderField label="Contrast" value={correction.contrast} min={0} max={2} step={0.05} scale={100} unit="%" defaultValue={1} onChange={(contrast) => onPatchContent({ contrast })} />
+              <SliderField label="Saturation" value={correction.saturation} min={0} max={2} step={0.05} scale={100} unit="%" defaultValue={1} onChange={(saturation) => onPatchContent({ saturation })} />
+              <SliderField
                 label="Hue"
                 value={correction.hue}
                 min={-180}
                 max={180}
                 step={1}
-                format={(value) => `${Math.round(value)}°`}
+                unit="°"
+                defaultValue={0}
                 onChange={(hue) => onPatchContent({ hue })}
               />
               <span className="group-title">{t("What it corrects")}</span>
@@ -916,39 +924,43 @@ export function LayerProperties({
                 </select>
               </label>
               <p className="hint animation-hint">{t(controls.hint)}</p>
-              <label className="field colour-field animation-color">
-                <span>{t("Color")}</span>
-                <input
-                  type="color"
-                  value={animation.color}
-                  onChange={(event) => onPatchContent({ color: event.currentTarget.value })}
-                />
-              </label>
-              <Slider
+              <ColorField
+                label="Color"
+                value={animation.color}
+                palette={palette}
+                onChange={(color) => onPatchContent({ color })}
+              />
+              <SliderField
                 label={controls.density}
                 value={animation.density}
                 min={0.1}
                 max={1}
                 step={0.05}
-                format={(value) => `${Math.round(value * 100)}%`}
+                scale={100}
+                unit="%"
+                defaultValue={0.6}
                 onChange={(density) => onPatchContent({ density })}
               />
-              <Slider
+              <SliderField
                 label={controls.scale}
                 value={animation.scale}
                 min={0.5}
                 max={2}
                 step={0.05}
-                format={(value) => `${value.toFixed(2)}×`}
+                decimals={2}
+                unit="×"
+                defaultValue={1}
                 onChange={(scale) => onPatchContent({ scale })}
               />
-              <Slider
+              <SliderField
                 label="Speed"
                 value={animation.speed}
                 min={0.25}
                 max={4}
                 step={0.05}
-                format={(value) => `${value.toFixed(2)}×`}
+                decimals={2}
+                unit="×"
+                defaultValue={1}
                 onChange={(speed) => onPatchContent({ speed })}
               />
               <div className="toggle-group animation-direction" aria-label={t("Direction")}>
@@ -988,13 +1000,15 @@ export function LayerProperties({
                 </div>
               )}
               {animation.audioSource === "system" && (
-                <Slider
+                <SliderField
                   label="Sensitivity"
                   value={animation.audioSensitivity}
                   min={0.5}
                   max={2}
                   step={0.05}
-                  format={(value) => `${value.toFixed(2)}×`}
+                  decimals={2}
+                  unit="×"
+                  defaultValue={1}
                   onChange={(audioSensitivity) => onPatchContent({ audioSensitivity })}
                 />
               )}
@@ -1064,10 +1078,10 @@ export function LayerProperties({
                       said which moved the layer and which chose the area. */}
                   <p className="hint">{t("The area of the desktop to copy.")}</p>
                   <div className="field-grid">
-                    <NumberField label="Left" value={capture.x} onChange={(x) => onPatchContent({ x })} />
-                    <NumberField label="Top" value={capture.y} onChange={(y) => onPatchContent({ y })} />
-                    <NumberField label="Region width" value={capture.width} min={16} onChange={(width) => onPatchContent({ width })} />
-                    <NumberField label="Region height" value={capture.height} min={16} onChange={(height) => onPatchContent({ height })} />
+                    <ScrubField label="Left" value={capture.x} unit="px" onChange={(x) => onPatchContent({ x })} />
+                    <ScrubField label="Top" value={capture.y} unit="px" onChange={(y) => onPatchContent({ y })} />
+                    <ScrubField label="Region width" value={capture.width} min={16} unit="px" onChange={(width) => onPatchContent({ width })} />
+                    <ScrubField label="Region height" value={capture.height} min={16} unit="px" onChange={(height) => onPatchContent({ height })} />
                   </div>
                   <div className="inline-row">
                     <button
@@ -1101,13 +1115,14 @@ export function LayerProperties({
               )}
 
               {capture.source && (
-                <Slider
+                <SliderField
                   label="Frames"
                   value={capture.fps}
                   min={1}
                   max={30}
                   step={1}
-                  format={(value) => `${Math.round(value)}/s`}
+                  unit="/s"
+                  defaultValue={5}
                   onChange={(fps) => onPatchContent({ fps })}
                 />
               )}
@@ -1117,103 +1132,118 @@ export function LayerProperties({
           );
         })()}
 
-        {/* Geometry places a source inside the layer box, so it only means
-            something once there is a source. A media layer with no file, or a
-            mask or capture with no source picked, offered a width and a height
-            for nothing to be inside — the panel asks what the layer shows first.
+        {/* A metric has its own look section, with opacity in it. */}
+        {layer.type !== "correction" && layer.type !== "metrics" && hasSource && (
+          <Section id="look" title="Look">
+            <SliderField
+              label="Opacity"
+              value={layer.transform.opacity}
+              min={0}
+              max={1}
+              step={0.01}
+              scale={100}
+              unit="%"
+              defaultValue={1}
+              onChange={(opacity) => onPatchTransform({ opacity })}
+            />
+            {/* Only these three ask fitRect how to place their source inside the
+                layer box. On a text, metrics or animation layer the control had
+                nothing to act on, which read as "Fit does nothing". */}
+            {(layer.type === "media" || layer.type === "capture" || layer.type === "mask") && (
+              <Segmented<FitMode>
+                label="Fit"
+                value={layer.transform.fit}
+                options={[
+                  { value: "contain", label: "Contain", title: "The whole picture, with bars if needed" },
+                  { value: "cover", label: "Cover", title: "Fills the layer, cropping the edges" },
+                  { value: "stretch", label: "Stretch", title: "Fills the layer, distorting the picture" },
+                ]}
+                onChange={(fit) => onPatchTransform({ fit })}
+              />
+            )}
+          </Section>
+        )}
 
-            A correction layer never shows geometry at all: applyCorrection works
-            on whole target surfaces chosen by its scope and never reads the
-            transform, so position, size, rotation and opacity did nothing. */}
+        {/* Geometry places a source inside the layer box, so it only means
+            something once there is a source. A correction layer never shows
+            geometry at all: applyCorrection works on whole target surfaces
+            chosen by its scope and never reads the transform.
+
+            Folded by default: a layer is placed with the mouse on the canvas
+            nearly always, and the numbers are for the last pixel. */}
         {layer.type !== "correction" && hasSource && (
-        <div className="properties-group">
-          <span className="group-title">{t(layer.type === "capture" ? "Position on LCD" : "Transform")}</span>
-          <div className="field-grid">
-            <NumberField label="X" value={layer.transform.x} onChange={(x) => onPatchTransform({ x })} />
-            <NumberField label="Y" value={layer.transform.y} onChange={(y) => onPatchTransform({ y })} />
-            <NumberField label="Width" value={layer.transform.width} min={1} onChange={(width) => onPatchTransform({ width })} />
-            <NumberField label="Height" value={layer.transform.height} min={1} onChange={(height) => onPatchTransform({ height })} />
-          </div>
-          <button
-            type="button"
-            className="pill"
-            onClick={() =>
-              onPatchTransform({
-                x: Math.round((LCD_CANVAS_SIZE - layer.transform.width) / 2),
-                y: Math.round((LCD_CANVAS_SIZE - layer.transform.height) / 2),
-              })
-            }
+          <Section
+            id="placement"
+            title={layer.type === "capture" ? "Placement on the LCD" : "Placement"}
+            collapsible
+            defaultOpen={false}
+            summary={`${Math.round(layer.transform.x)}, ${Math.round(layer.transform.y)} · ${Math.round(layer.transform.width)}×${Math.round(layer.transform.height)}${layer.transform.rotation ? ` · ${Math.round(layer.transform.rotation)}°` : ""}`}
           >
-            {t("Centre on the canvas")}
-          </button>
-          <div className="rotation-row">
-            <Slider
+            <div className="placement-grid">
+              <ScrubField short="X" label="X position" value={layer.transform.x} min={-LCD_CANVAS_SIZE} max={LCD_CANVAS_SIZE * 2} unit="px" onChange={(x) => onPatchTransform({ x })} />
+              <ScrubField short="Y" label="Y position" value={layer.transform.y} min={-LCD_CANVAS_SIZE} max={LCD_CANVAS_SIZE * 2} unit="px" onChange={(y) => onPatchTransform({ y })} />
+              <ScrubField short={t("W")} label="Width" value={layer.transform.width} min={1} max={LCD_CANVAS_SIZE * 4} unit="px" onChange={(width) => onPatchTransform(resize("width", width))} />
+              <ScrubField short={t("H")} label="Height" value={layer.transform.height} min={1} max={LCD_CANVAS_SIZE * 4} unit="px" onChange={(height) => onPatchTransform(resize("height", height))} />
+            </div>
+            <div className="placement-tools">
+              <div className="align-grid" role="group" aria-label={t("Align on the screen")}>
+                {ALIGNMENTS.map(({ x, y, label, Icon }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-label={t(label)}
+                    title={t(label)}
+                    onClick={() =>
+                      onPatchTransform({
+                        x: Math.round([0, (LCD_CANVAS_SIZE - layer.transform.width) / 2, LCD_CANVAS_SIZE - layer.transform.width][x]),
+                        y: Math.round([0, (LCD_CANVAS_SIZE - layer.transform.height) / 2, LCD_CANVAS_SIZE - layer.transform.height][y]),
+                      })
+                    }
+                  >
+                    <Icon size={13} />
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className={`icon-action${aspectLocked ? " icon-action-on" : ""}`}
+                aria-pressed={aspectLocked}
+                aria-label={t(aspectLocked ? "Proportions locked" : "Lock proportions")}
+                title={t(aspectLocked ? "Proportions locked" : "Lock proportions")}
+                onClick={() => setAspectLocked(!aspectLocked)}
+              >
+                {aspectLocked ? <Link2 size={15} /> : <Unlink2 size={15} />}
+              </button>
+              <button
+                type="button"
+                className="icon-action"
+                aria-label={t("Rotate −90°")}
+                title={t("Rotate −90°")}
+                onClick={() => onPatchTransform({ rotation: ((layer.transform.rotation - 90 + 540) % 360) - 180 })}
+              >
+                <RotateCcw size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-action"
+                aria-label={t("Rotate 90°")}
+                title={t("Rotate 90°")}
+                onClick={() => onPatchTransform({ rotation: ((layer.transform.rotation + 90 + 540) % 360) - 180 })}
+              >
+                <RotateCw size={15} aria-hidden="true" />
+              </button>
+            </div>
+            <SliderField
               label="Rotation"
               value={layer.transform.rotation}
               min={-180}
               max={180}
               step={1}
-              format={(value) => `${Math.round(value)}°`}
+              unit="°"
+              defaultValue={0}
               onChange={(rotation) => onPatchTransform({ rotation })}
             />
-            <button
-              type="button"
-              className="icon-action"
-              aria-label={t("Rotate −90°")}
-              title={t("Rotate −90°")}
-              onClick={() => onPatchTransform({ rotation: ((layer.transform.rotation - 90 + 540) % 360) - 180 })}
-            >
-              <RotateCcw size={15} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="icon-action"
-              aria-label={t("Reset rotation")}
-              title={t("Reset rotation")}
-              disabled={layer.transform.rotation === 0}
-              onClick={() => onPatchTransform({ rotation: 0 })}
-            >
-              {/* Spelled out rather than drawn: three arrows in a row read as
-                  three rotations, and the one in the middle has to say that it
-                  is the way back to none. */}
-              <span className="icon-action-label">0°</span>
-            </button>
-            <button
-              type="button"
-              className="icon-action"
-              aria-label={t("Rotate 90°")}
-              title={t("Rotate 90°")}
-              onClick={() => onPatchTransform({ rotation: ((layer.transform.rotation + 90 + 540) % 360) - 180 })}
-            >
-              <RotateCw size={15} aria-hidden="true" />
-            </button>
-          </div>
-          <Slider
-            label="Opacity"
-            value={layer.transform.opacity}
-            min={0}
-            max={1}
-            step={0.01}
-            format={(value) => `${Math.round(value * 100)}%`}
-            onChange={(opacity) => onPatchTransform({ opacity })}
-          />
-          {/* Only these three ask fitRect how to place their source inside the
-              layer box. On a text, metrics or animation layer the control had
-              nothing to act on, which read as "Fit does nothing". */}
-          {(layer.type === "media" || layer.type === "capture" || layer.type === "mask") && (
-            <label className="field">
-              <span>{t("Fit")}</span>
-              <select
-                value={layer.transform.fit}
-                onChange={(event) => onPatchTransform({ fit: event.currentTarget.value as FitMode })}
-              >
-                <option value="contain">{t("Contain")}</option>
-                <option value="cover">{t("Cover")}</option>
-                <option value="stretch">{t("Stretch")}</option>
-              </select>
-            </label>
-          )}
-        </div>
+          </Section>
         )}
       </div>
     </section>
