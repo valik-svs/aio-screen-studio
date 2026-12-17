@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { Toaster, showToast } from "./toasts";
+import type { ThemeStarter } from "./useThemes";
 import { Copy, Pencil, Plus, Settings, Trash2, X } from "lucide-react";
 import { useDeviceStatus } from "./useDeviceStatus";
 import { useThemes } from "./useThemes";
@@ -25,6 +27,14 @@ export function App() {
   const themeStore = useThemes();
   const settingsDialog = useRef<HTMLDialogElement>(null);
   const deleteThemeDialog = useRef<HTMLDialogElement>(null);
+  const newThemeDialog = useRef<HTMLDialogElement>(null);
+  const [newThemeName, setNewThemeName] = useState("");
+  const [newThemeStarter, setNewThemeStarter] = useState<ThemeStarter>("empty");
+  const openNewTheme = () => {
+    setNewThemeName(t("My theme"));
+    setNewThemeStarter("empty");
+    newThemeDialog.current?.showModal();
+  };
   const leaveDialog = useRef<HTMLDialogElement>(null);
   const pendingLeave = useRef<(() => void) | null>(null);
 
@@ -195,7 +205,7 @@ export function App() {
                 className="primary-button"
                 type="button"
                 disabled={themeStore.loading || themeStore.creating}
-                onClick={() => void themeStore.createEmptyTheme()}
+                onClick={openNewTheme}
               >
                 <Plus size={17} aria-hidden="true" />
                 {themeStore.creating ? t("Creating…") : t("New theme")}
@@ -221,7 +231,7 @@ export function App() {
                   className="primary-button"
                   type="button"
                   disabled={themeStore.creating}
-                  onClick={() => void themeStore.createEmptyTheme()}
+                  onClick={openNewTheme}
                 >
                   <Plus size={17} aria-hidden="true" />
                   {themeStore.creating ? t("Creating…") : t("New theme")}
@@ -276,9 +286,14 @@ export function App() {
                             className="text-button apply-btn"
                             type="button"
                             disabled={themeStore.catalogBusy || themeStore.applyingTheme}
-                            onClick={() => void themeStore.applyThemeById(theme.id)}
+                            onClick={async () => {
+                              if (await themeStore.applyThemeById(theme.id)) {
+                                showToast({ tone: "success", text: t("“{name}” is on the screen now").replace("{name}", theme.name) });
+                              }
+                            }}
+                            title={t("Show on screen")}
                           >
-                            {t("Apply")}
+                            {t("Put on screen")}
                           </button>
                         )}
                         <span className="card-actions-spacer" />
@@ -341,7 +356,11 @@ export function App() {
             applying={themeStore.applyingTheme}
             irlActive={irlActive}
             onPersist={themeStore.persistTheme}
-            onApply={(document) => themeStore.applyTheme(document, appSettings.displayRotation)}
+            onApply={async (document) => {
+              const applied = await themeStore.applyTheme(document, appSettings.displayRotation);
+              if (applied) showToast({ tone: "success", text: t("“{name}” is saved and on the screen now").replace("{name}", document.name) });
+              return applied;
+            }}
             onSendLive={(document, timestamp) => themeStore.sendIrlPreview(document, appSettings.displayRotation, timestamp)}
             onIrlChange={(active) => {
               setIrlActive(active);
@@ -352,6 +371,7 @@ export function App() {
           />
         ) : null}
       </main>
+      <Toaster />
 
       <dialog ref={leaveDialog} aria-labelledby="leave-title">
         <div className="dialog-content">
@@ -383,6 +403,69 @@ export function App() {
             </button>
           </div>
         </div>
+      </dialog>
+
+      <dialog ref={newThemeDialog} aria-labelledby="new-theme-title" className="new-theme-dialog">
+        <form
+          className="dialog-content"
+          method="dialog"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            const id = await themeStore.createEmptyTheme(newThemeName, newThemeStarter);
+            if (!id) return;
+            newThemeDialog.current?.close();
+            leaveEditor(() => {
+              setSelectedThemeId(id);
+              setWorkspace("editor");
+            });
+          }}
+        >
+          <div className="dialog-heading">
+            <h2 id="new-theme-title">{t("New theme")}</h2>
+            <button className="icon-button" type="button" aria-label={t("Cancel")} onClick={() => newThemeDialog.current?.close()}>
+              <X size={20} aria-hidden="true" />
+            </button>
+          </div>
+          <label className="new-theme-field">
+            <span>{t("Name")}</span>
+            <input
+              value={newThemeName}
+              maxLength={120}
+              autoFocus
+              onFocus={(event) => event.currentTarget.select()}
+              onChange={(event) => setNewThemeName(event.currentTarget.value)}
+            />
+          </label>
+          <fieldset className="new-theme-starters">
+            <legend>{t("Start from")}</legend>
+            {([
+              ["empty", "Empty", "+"],
+              ["clock", "Clock", "14:32"],
+              ["temperature", "Temperature", "61°"],
+              ["photo", "Photo or GIF", "▣"],
+            ] as const).map(([value, label, glyph]) => (
+              <label key={value} className="new-theme-starter" data-checked={newThemeStarter === value || undefined}>
+                <input
+                  type="radio"
+                  name="starter"
+                  value={value}
+                  checked={newThemeStarter === value}
+                  onChange={() => setNewThemeStarter(value)}
+                />
+                <span className="new-theme-starter-preview" aria-hidden="true">{glyph}</span>
+                <span>{t(label)}</span>
+              </label>
+            ))}
+          </fieldset>
+          <div className="confirm-actions">
+            <button className="secondary-button" type="button" onClick={() => newThemeDialog.current?.close()}>
+              {t("Cancel")}
+            </button>
+            <button className="primary-button" type="submit" disabled={themeStore.creating || !newThemeName.trim()}>
+              {themeStore.creating ? t("Creating…") : t("Create and open")}
+            </button>
+          </div>
+        </form>
       </dialog>
 
       <dialog ref={deleteThemeDialog} aria-labelledby="delete-theme-title">

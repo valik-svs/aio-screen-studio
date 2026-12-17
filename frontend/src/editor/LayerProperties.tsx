@@ -1169,14 +1169,14 @@ export function LayerProperties({
             geometry at all: applyCorrection works on whole target surfaces
             chosen by its scope and never reads the transform.
 
-            Folded by default: a layer is placed with the mouse on the canvas
-            nearly always, and the numbers are for the last pixel. */}
+            Open by default: testers looking for rotation never thought to
+            unfold it. Someone who folds it keeps it folded. */}
         {layer.type !== "correction" && hasSource && (
           <Section
             id="placement"
             title={layer.type === "capture" ? "Placement on the LCD" : "Placement"}
             collapsible
-            defaultOpen={false}
+            defaultOpen
             summary={`${Math.round(layer.transform.x)}, ${Math.round(layer.transform.y)} · ${Math.round(layer.transform.width)}×${Math.round(layer.transform.height)}${layer.transform.rotation ? ` · ${Math.round(layer.transform.rotation)}°` : ""}`}
           >
             <div className="placement-grid">
@@ -1243,6 +1243,27 @@ export function LayerProperties({
               defaultValue={0}
               onChange={(rotation) => onPatchTransform({ rotation })}
             />
+            <div className="placement-presets">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() =>
+                  onPatchTransform({
+                    x: Math.round((LCD_CANVAS_SIZE - layer.transform.width) / 2),
+                    y: Math.round((LCD_CANVAS_SIZE - layer.transform.height) / 2),
+                  })
+                }
+              >
+                {t("Centre on the screen")}
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => onPatchTransform({ x: 0, y: 0, width: LCD_CANVAS_SIZE, height: LCD_CANVAS_SIZE, rotation: 0 })}
+              >
+                {t("Fill the screen")}
+              </button>
+            </div>
           </Section>
         )}
       </div>

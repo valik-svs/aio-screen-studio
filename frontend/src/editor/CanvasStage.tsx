@@ -9,7 +9,6 @@ import { readAnimationConfig, readCaptureConfig, readMaskConfig } from "../theme
 import { pullCaptureFrame } from "../captureManager";
 import { t } from "../i18n";
 import { isLiveClockRunning, liveClockNow, subscribeLiveClock } from "../liveClock";
-import { bakedLayerIds, isStaticLayer } from "../layerBaking";
 import { hasMetricVariables } from "../textVariables";
 
 type HandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "rotate";
@@ -94,15 +93,6 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
   const [freeZoom, setFreeZoom] = useState(1);
   const [available, setAvailable] = useState(320);
   const [assetsReady, setAssetsReady] = useState(0);
-  // How many layers the last frames came from cache. Sampled rather than
-  // tracked per frame: this is a status line, not a measurement.
-  const [bakedCount, setBakedCount] = useState(0);
-
-  useEffect(() => {
-    const timer = setInterval(() => setBakedCount(bakedLayerIds().size), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
   // Text can ask for a sensor too. Polling only for a metrics layer meant a
   // text layer holding {CPU_TEMP} or {GPU_FREQ} never had a reading to show and
   // rendered a dash, which looked like the sensor was missing rather than
@@ -229,7 +219,6 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
     };
   }, []);
 
-  const bakeable = theme.layers.filter((layer) => layer.visible && isStaticLayer(layer)).length;
   // Free zoom is the number the user set, not a number trimmed to fit. Clamping
   // it to the viewport meant it could never exceed about 1x in a column this
   // wide, so Ctrl + wheel looked like it did nothing at all; the viewport
@@ -469,7 +458,8 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
                   className="canvas-handle canvas-handle-rotate"
                   cx={selectedLayer.transform.width / 2}
                   cy={(selectedCircle ? selectedTop : 0) - 22}
-                  r={5 / scale}
+                  r={7 / scale}
+                  strokeWidth={1.5 / scale}
                   onPointerDown={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
@@ -486,7 +476,9 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
                       origin: { ...selectedLayer.transform },
                     };
                   }}
-                />
+                >
+                  <title>{t("Drag to rotate · Shift snaps to 15°")}</title>
+                </circle>
                 {HANDLES.filter((handle) => !selectedCircle || ["n", "e", "s", "w"].includes(handle.id)).map((handle) => (
                   <rect
                     key={handle.id}
@@ -514,6 +506,22 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
                   />
                 ))}
               </g>
+            )}
+
+            {/* Size and angle under the selection: the numbers people look
+                for in the panel, right where the hand is. */}
+            {selectedLayer && selectedLayer.type !== "correction" && hasCanvasSource(selectedLayer) && (
+              <text
+                className="canvas-readout"
+                x={selectedLive.x + selectedLayer.transform.width / 2}
+                y={Math.min(LCD_CANVAS_SIZE - 4 / scale, selectedLive.y + selectedLayer.transform.height + 16 / scale)}
+                fontSize={11 / scale}
+                strokeWidth={3 / scale}
+                textAnchor="middle"
+                pointerEvents="none"
+              >
+                {`${Math.round(selectedLayer.transform.width)} × ${Math.round(selectedLayer.transform.height)} · ${Math.round(selectedLayer.transform.rotation)}°`}
+              </text>
             )}
 
             {guides.map((guide) => (
@@ -548,16 +556,6 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
         <span className="canvas-zoom-label">
           {Math.round(scale * 100)}%{zoom === "free" ? t(" · Ctrl + wheel / pinch") : ""}
         </span>
-        {bakedCount > 0 && (
-          <span
-            className="canvas-bake-label"
-            title={t(
-              "Layers that cannot change are drawn once and reused, so each frame costs less. Anything live — metrics, capture, animation, video, text with a variable — is always redrawn."
-            )}
-          >
-            {t("baked")}: {bakedCount}/{bakeable}
-          </span>
-        )}
       </div>
     </section>
   );

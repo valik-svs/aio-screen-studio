@@ -25,6 +25,7 @@ import {
 import type { LayerPosition } from "./canvasGeometry";
 import { preloadThemeMedia, renderThemeToRgba, renderThemeThumbnail } from "./frameRenderer";
 import { fileExtension, mediaKindForFile } from "./mediaManager";
+import { t } from "./i18n";
 import { DEFAULT_THEMES, materialise, matchesDefault } from "./defaultThemes";
 
 /** Keeps one import inside what the local IPC channel can carry comfortably. */
@@ -37,6 +38,32 @@ export interface ThemeSummary {
   id: string;
   name: string;
   version: number;
+}
+
+export type ThemeStarter = "empty" | "clock" | "temperature" | "photo";
+
+/** The first layers of a theme made from a starter in the New theme dialog. */
+function starterLayers(starter: ThemeStarter): ThemeDocument["layers"] {
+  const id = () => crypto.randomUUID();
+  switch (starter) {
+    case "clock": {
+      const layer = createTextLayer(id(), 1);
+      return [{
+        ...layer,
+        name: t("Clock"),
+        transform: { ...layer.transform, x: 10, y: 110, width: 300, height: 100 },
+        content: { text: "{HH:MM}", fontSize: 72, fontFamily: "Segoe UI, sans-serif", color: "#ffffff", align: "center" },
+      }];
+    }
+    case "temperature": {
+      const layer = createMetricsLayer(id(), 1, "cpu_temp");
+      return [{ ...layer, name: t("CPU temperature") }];
+    }
+    case "photo":
+      return [createMediaLayer(id(), 1, "", "")];
+    default:
+      return [];
+  }
 }
 
 export function useThemes() {
@@ -228,13 +255,22 @@ export function useThemes() {
     return () => { thumbnailRequest.current++; };
   }, []);
 
-  async function createEmptyTheme() {
-    if (!isTauri()) return;
+  /**
+   * Makes a theme and returns its id. The name is asked for up front, and a
+   * starter gives a first layer, so a new theme is not a blank "Untitled theme"
+   * that people then had to find the rename field for.
+   */
+  async function createEmptyTheme(name?: string, starter: ThemeStarter = "empty"): Promise<string | null> {
+    if (!isTauri()) return null;
 
     setCreating(true);
     setError(null);
     try {
-      const created = await invoke<ThemeDocument>("create_empty_theme");
+      let created = await invoke<ThemeDocument>("create_empty_theme", { name: name?.trim() || null });
+      const layers = starterLayers(starter);
+      if (layers.length > 0) {
+        created = await invoke<ThemeDocument>("save_theme", { document: { ...created, layers } });
+      }
       setThemes((current) => [
         ...current,
         { id: created.id, name: created.name, version: created.version },
@@ -244,8 +280,10 @@ export function useThemes() {
         setThumbnails(prev => ({ ...prev, [created.id]: thumb }));
         localStorage.setItem(`aio_thumb_${created.id}`, thumb);
       } catch {}
+      return created.id;
     } catch {
       setError("Could not create a theme. Please try again.");
+      return null;
     } finally {
       setCreating(false);
     }

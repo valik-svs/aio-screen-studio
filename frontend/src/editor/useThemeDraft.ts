@@ -7,6 +7,7 @@ import {
   createMediaLayer,
   createMetricsLayer,
   createTextLayer,
+  LCD_CANVAS_SIZE,
   nextLayerNumber,
   nextMediaLayerNumber,
   nextMetricsLayerNumber,
@@ -97,7 +98,50 @@ function newLayer(type: LayerType, layers: ThemeLayer[]): ThemeLayer {
   const transform = type === "text"
     ? { ...template.transform, x: 20, y: 120, width: 280, height: 80 }
     : template.transform;
-  return { ...template, transform, content: defaultContentFor(type) };
+  return { ...template, transform: placeInFreeSpace(transform, layers), content: defaultContentFor(type) };
+}
+
+type Rect = Pick<ThemeLayer["transform"], "x" | "y" | "width" | "height">;
+
+function overlap(a: Rect, b: Rect): number {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+/** A layer covering (nearly) the whole screen is a backdrop, not something to avoid. */
+export function isBackdrop(rect: Rect): boolean {
+  return rect.width * rect.height >= LCD_CANVAS_SIZE * LCD_CANVAS_SIZE * 0.9;
+}
+
+/**
+ * Where a new layer goes: the spot it overlaps the visible layers least,
+ * nearest the centre among equals. Testers added a gauge and then text, and
+ * both landed in the middle, one on top of the other. A backdrop keeps its
+ * full-screen place.
+ */
+export function placeInFreeSpace<T extends Rect>(transform: T, layers: ThemeLayer[]): T {
+  if (isBackdrop(transform)) return transform;
+  const obstacles = layers
+    .filter((layer) => layer.visible && !isBackdrop(layer.transform))
+    .map((layer) => layer.transform);
+  if (obstacles.length === 0) return transform;
+  const step = 10;
+  const maxX = LCD_CANVAS_SIZE - transform.width;
+  const maxY = LCD_CANVAS_SIZE - transform.height;
+  const centre = { x: maxX / 2, y: maxY / 2 };
+  let best = { x: transform.x, y: transform.y, covered: Infinity, distance: Infinity };
+  for (let y = 0; y <= Math.max(0, maxY); y += step) {
+    for (let x = 0; x <= Math.max(0, maxX); x += step) {
+      const candidate = { x, y, width: transform.width, height: transform.height };
+      const covered = obstacles.reduce((sum, rect) => sum + overlap(candidate, rect), 0);
+      const distance = Math.hypot(x - centre.x, y - centre.y);
+      if (covered < best.covered || (covered === best.covered && distance < best.distance)) {
+        best = { x, y, covered, distance };
+      }
+    }
+  }
+  return { ...transform, x: best.x, y: best.y };
 }
 
 export function useThemeDraft(
@@ -237,7 +281,10 @@ export function useThemeDraft(
     (type?: LayerType): string | null => {
       if (!document) return null;
       const layer = newLayer(type ?? "text", document.layers);
-      withLayers((layers) => [...layers, layer]);
+      // A full-screen picture or animation is a background: it goes under what
+      // is already there instead of hiding it.
+      const underneath = (layer.type === "media" || layer.type === "animation") && isBackdrop(layer.transform);
+      withLayers((layers) => (underneath ? [layer, ...layers] : [...layers, layer]));
       return layer.id;
     },
     [document, withLayers]
