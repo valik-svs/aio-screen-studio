@@ -1,0 +1,673 @@
+//! Draws a saved theme in the daemon, so the panel keeps playing with no
+//! WebView behind it. A port of the frontend's `frameRenderer.ts`: the same
+//! three passes (each layer on its own surface, then masks and corrections
+//! reaching into the surfaces their scope names, then everything bottom to
+//! top over black), then the display rotation.
+
+mod animation;
+mod canvas;
+mod layers;
+mod media;
+mod text;
+pub mod theme;
+
+use std::collections::{HashMap, VecDeque};
+use std::f32::consts::PI;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use tiny_skia::{
+    Color, FillRule, Mask, MaskType, Path as SkPath, PathBuilder, Pixmap, PixmapPaint, Rect, Transform,
+};
+
+use crate::telemetry::TelemetrySnapshot;
+use canvas::{blur, premultiply, unpremultiply, Surface};
+use media::{Channel, MediaCache};
+use text::Fonts;
+use theme::{fit_rect, Content, Layer, ThemeDocument};
+
+pub const SIZE: u32 = 320;
+pub const THEME_FILE: &str = "theme.json";
+
+/// One second of each metric, two minutes back: what graphs draw from.
+pub struct History {
+    samples: HashMap<&'static str, VecDeque<Option<f32>>>,
+    last: Option<Instant>,
+    /// Bumped on every sample, so a graph knows when to redraw.
+    pub version: u64,
+}
+
+pub const HISTORY_LENGTH: usize = 120;
+
+impl History {
+    pub fn new() -> Self {
+        Self { samples: HashMap::new(), last: None, version: 0 }
+    }
+
+    /// Records a sample when a second has passed since the last one.
+    pub fn record(&mut self, snapshot: Option<&TelemetrySnapshot>) {
+        if self.last.is_some_and(|t| t.elapsed().as_millis() < 1000) {
+            return;
+        }
+        self.last = Some(Instant::now());
+        self.version += 1;
+        for def in layers::METRICS {
+            let q = self.samples.entry(def.key).or_default();
+            q.push_back(layers::metric_value(snapshot, def.key));
+            while q.len() > HISTORY_LENGTH {
+                q.pop_front();
+            }
+        }
+    }
+
+    pub fn samples(&self, key: &str) -> Vec<Option<f32>> {
+        self.samples.get(key).map(|q| q.iter().copied().collect()).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct AudioInput {
+    /// 1 when no layer reacts to sound, 0 when one does but nothing is captured.
+    pub level: f32,
+    pub bands: Vec<f32>,
+    pub active: bool,
+}
+
+pub struct Inputs<'a> {
+    pub telemetry: Option<&'a TelemetrySnapshot>,
+    pub history: &'a History,
+    pub audio: AudioInput,
+}
+
+pub struct Renderer {
+    theme: ThemeDocument,
+    rotation: u16,
+    fonts: Fonts,
+    media: MediaCache,
+    anims: HashMap<String, animation::AnimState>,
+    pool: Vec<Pixmap>,
+    /// Which pooled surfaces were drawn on, so blank ones skip compositing.
+    touched: Vec<bool>,
+    /// Finished mask per mask layer, keyed by everything that shapes it.
+    masks: HashMap<String, (String, Mask)>,
+    /// Layers that only change now and then, kept as drawn, keyed by what they show.
+    baked: HashMap<String, (String, Pixmap)>,
+    frame: Vec<u8>,
+    out: Vec<u8>,
+}
+
+impl Renderer {
+    pub fn new(theme: ThemeDocument, dir: &Path, rotation: u16) -> Self {
+        Self {
+            theme,
+            rotation: rotation % 360 / 90 * 90,
+            fonts: Fonts::new(),
+            media: MediaCache::new(dir),
+            anims: HashMap::new(),
+            pool: Vec::new(),
+            touched: Vec::new(),
+            masks: HashMap::new(),
+            baked: HashMap::new(),
+            frame: vec![0; (SIZE * SIZE * 4) as usize],
+            out: vec![0; (SIZE * SIZE * 4) as usize],
+        }
+    }
+
+    /// Reads `theme.json` from a theme's directory.
+    pub fn load(dir: &Path, rotation: u16) -> Result<Self, String> {
+        let file = dir.join(THEME_FILE);
+        let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let theme: ThemeDocument = serde_json::from_str(&text).map_err(|e| format!("theme.json: {e}"))?;
+        Ok(Self::new(theme, dir, rotation))
+    }
+
+    pub fn theme(&self) -> &ThemeDocument {
+        &self.theme
+    }
+
+    pub fn uses_audio(&self) -> bool {
+        self.theme
+            .layers
+            .iter()
+            .any(|l| l.visible && l.kind == "animation" && animation::Config::read(l).uses_audio())
+    }
+
+    pub fn uses_telemetry(&self) -> bool {
+        self.theme.layers.iter().any(|l| {
+            l.visible
+                && (l.kind == "metrics"
+                    || (l.kind == "text" && l.content.text("text", "").to_ascii_uppercase().contains("{CPU"))
+                    || (l.kind == "text" && l.content.text("text", "").to_ascii_uppercase().contains("{GPU")))
+        })
+    }
+
+    /// Draws the frame at `ms` of playback; returns 320 × 320 RGBA.
+    pub fn render(&mut self, ms: f64, inputs: &Inputs) -> &[u8] {
+        let layers = std::mem::take(&mut self.theme.layers);
+        let mut drawn: Vec<(usize, Option<usize>)> = Vec::new();
+        let mut used = 0;
+        for (i, layer) in layers.iter().enumerate() {
+            if !layer.visible {
+                continue;
+            }
+            if layer.kind == "mask" || layer.kind == "correction" {
+                drawn.push((i, None));
+                continue;
+            }
+            if self.pool.len() <= used {
+                self.pool.push(Pixmap::new(SIZE, SIZE).unwrap());
+                self.touched.push(true);
+            }
+            let mut pm = std::mem::replace(&mut self.pool[used], Pixmap::new(1, 1).unwrap());
+            let key = self.bake_key(layer, ms, inputs);
+            let cached = key.as_ref().and_then(|k| self.baked.get(&layer.id).filter(|(held, _)| held == k));
+            if let Some((_, baked)) = cached {
+                // Copied, not shared: masks and corrections paint onto the pooled surface.
+                pm.data_mut().copy_from_slice(baked.data());
+                self.touched[used] = true;
+            } else {
+                if self.touched[used] {
+                    pm.fill(Color::TRANSPARENT);
+                }
+                self.draw_layer(&mut pm, layer, ms, inputs);
+                self.touched[used] = pm.pixels().iter().any(|p| p.alpha() != 0);
+                match key {
+                    Some(k) => {
+                        self.baked.insert(layer.id.clone(), (k, pm.clone()));
+                    }
+                    None => {
+                        self.baked.remove(&layer.id);
+                    }
+                }
+            }
+            self.pool[used] = pm;
+            drawn.push((i, Some(used)));
+            used += 1;
+        }
+        self.theme.layers = layers;
+
+        for index in 0..drawn.len() {
+            let layer = self.theme.layers[drawn[index].0].clone();
+            if layer.kind == "mask" {
+                self.apply_mask(&drawn, index, &layer, ms);
+            } else if layer.kind == "correction" {
+                self.apply_correction(&drawn, index, &layer);
+            }
+        }
+
+        // Source-over, bottom to top, onto black.
+        let frame = &mut self.frame;
+        for px in frame.chunks_exact_mut(4) {
+            px.copy_from_slice(&[0, 0, 0, 255]);
+        }
+        for &(_, surface) in &drawn {
+            let Some(s) = surface else { continue };
+            if !self.touched[s] {
+                continue;
+            }
+            for (dst, src) in frame.chunks_exact_mut(4).zip(self.pool[s].data().chunks_exact(4)) {
+                let a = src[3] as u32;
+                if a == 0 {
+                    continue;
+                }
+                if a == 255 {
+                    dst[..3].copy_from_slice(&src[..3]);
+                    continue;
+                }
+                let k = 255 - a;
+                for c in 0..3 {
+                    dst[c] = (src[c] as u32 + (dst[c] as u32 * k + 127) / 255).min(255) as u8;
+                }
+            }
+        }
+
+        // Display rotation: a pure permutation of pixels, so nothing is resampled.
+        let n = SIZE as usize;
+        match self.rotation {
+            0 => self.out.copy_from_slice(frame),
+            r => {
+                let src: &[u32] = bytemuck_u32(frame);
+                let dst: &mut [u32] = bytemuck_u32_mut(&mut self.out);
+                for y in 0..n {
+                    for x in 0..n {
+                        // Where the source pixel (x, y) lands after turning clockwise by r.
+                        let (dx, dy) = match r {
+                            90 => (n - 1 - y, x),
+                            180 => (n - 1 - x, n - 1 - y),
+                            _ => (y, n - 1 - x),
+                        };
+                        dst[dy * n + dx] = src[y * n + x];
+                    }
+                }
+            }
+        }
+        &self.out
+    }
+
+    /// What a layer's picture depends on, when that changes rarely enough to
+    /// keep the drawing; `None` for layers that change every frame.
+    fn bake_key(&mut self, layer: &Layer, ms: f64, inputs: &Inputs) -> Option<String> {
+        let c = &layer.content;
+        let own = format!("{}|{:?}", serde_json::Value::Object(c.clone()), layer.transform);
+        match layer.kind.as_str() {
+            "text" => Some(format!("{own}|{}", layers::resolve_text(&c.text("text", ""), inputs.telemetry))),
+            "metrics" => {
+                let value = layers::metric_value(inputs.telemetry, &c.text("metric", "cpu_usage"));
+                let style = c.text("style", "circular");
+                let graph = style == "graph" || style == "oscilloscope";
+                Some(format!("{own}|{value:?}|{}", if graph { inputs.history.version } else { 0 }))
+            }
+            "media" => {
+                let has = |id: &str| c.get("effects").and_then(|e| e.get(id)).and_then(|e| e.get("enabled")).and_then(|v| v.as_bool()) == Some(true);
+                if has("glitch") {
+                    return None;
+                }
+                let asset = c.text("assetPath", "");
+                let frame = self.media.get(&asset).frame_at(ms as f32, c.num("speed", 1.0), c.not_false("loop"));
+                Some(format!("{own}|{frame}"))
+            }
+            _ => None,
+        }
+    }
+
+    fn layer_transform(layer: &Layer) -> Transform {
+        let t = &layer.transform;
+        let mut m = Transform::from_translate(t.x + t.width / 2.0, t.y + t.height / 2.0);
+        if t.rotation != 0.0 {
+            m = m.pre_rotate(t.rotation);
+        }
+        m.pre_translate(-t.width / 2.0, -t.height / 2.0)
+    }
+
+    fn draw_layer(&mut self, pm: &mut Pixmap, layer: &Layer, ms: f64, inputs: &Inputs) {
+        let t = &layer.transform;
+        let opacity = t.opacity.clamp(0.0, 1.0);
+        if opacity <= 0.0 || t.width <= 0.0 || t.height <= 0.0 {
+            return;
+        }
+        let base = Self::layer_transform(layer);
+        {
+            let mut s = Surface { pm, base, w: t.width, h: t.height };
+            match layer.kind.as_str() {
+                "text" => layers::draw_text(&mut s, &mut self.fonts, layer, inputs),
+                "media" => layers::draw_media(&mut s, &mut self.media, layer, ms as f32),
+                "metrics" => layers::draw_metrics(&mut s, &mut self.fonts, layer, inputs),
+                "animation" => {
+                    let state = self.anims.entry(layer.id.clone()).or_default();
+                    animation::draw(&mut s, &mut self.fonts, state, layer, ms, inputs);
+                }
+                _ => {}
+            }
+        }
+        // Everything is clipped to the layer's box, as the frontend clips.
+        if let Some(rect) = Rect::from_xywh(0.0, 0.0, t.width, t.height) {
+            let covers = t.rotation == 0.0 && t.x <= 0.0 && t.y <= 0.0 && t.x + t.width >= SIZE as f32 && t.y + t.height >= SIZE as f32;
+            if !covers {
+                let mut clip = Mask::new(SIZE, SIZE).unwrap();
+                clip.fill_path(&PathBuilder::from_rect(rect), FillRule::Winding, true, base);
+                pm.apply_mask(&clip);
+            }
+        }
+        if opacity < 1.0 {
+            canvas::fade(pm, opacity);
+        }
+    }
+
+    fn scope_targets(drawn: &[(usize, Option<usize>)], layers: &[Layer], index: usize, scope: &str, target: &str) -> Vec<usize> {
+        let below: Vec<(usize, usize)> = drawn[..index].iter().filter_map(|&(i, s)| s.map(|s| (i, s))).collect();
+        let above: Vec<(usize, usize)> = drawn[index + 1..].iter().filter_map(|&(i, s)| s.map(|s| (i, s))).collect();
+        match scope {
+            "above-all" => above.into_iter().map(|e| e.1).collect(),
+            "below-one" => below.into_iter().rev().find(|e| layers[e.0].id == target).map(|e| vec![e.1]).unwrap_or_default(),
+            "above-one" => above.into_iter().find(|e| layers[e.0].id == target).map(|e| vec![e.1]).unwrap_or_default(),
+            _ => below.into_iter().map(|e| e.1).collect(),
+        }
+    }
+
+    fn apply_mask(&mut self, drawn: &[(usize, Option<usize>)], index: usize, layer: &Layer, ms: f64) {
+        let c = &layer.content;
+        let source = c.text("source", "");
+        if source != "shape" && source != "file" {
+            return;
+        }
+        let asset = c.text("assetPath", "");
+        if source == "file" && asset.is_empty() {
+            return;
+        }
+        let scope = c.text("scope", "below-all");
+        let targets = Self::scope_targets(drawn, &self.theme.layers, index, &scope, &c.text("targetId", ""));
+        if targets.is_empty() {
+            return;
+        }
+
+        let t = &layer.transform;
+        let (w, h) = (t.width, t.height);
+        let frame_index = if source == "file" {
+            let speed = c.num("speed", 1.0);
+            let looping = c.not_false("loop");
+            self.media.get(&asset).frame_at(ms as f32, speed, looping)
+        } else {
+            0
+        };
+        let key = format!("{}|{:?}|{frame_index}", serde_json::Value::Object(c.clone()), t);
+        if let Some((held, mask)) = self.masks.get(&layer.id) {
+            if *held == key {
+                let mask = mask.clone();
+                for target in targets {
+                    self.pool[target].apply_mask(&mask);
+                }
+                return;
+            }
+        }
+        let base = Self::layer_transform(layer);
+        let mut shape = Pixmap::new(SIZE, SIZE).unwrap();
+        {
+            let mut s = Surface { pm: &mut shape, base, w, h };
+            if source == "file" {
+                let channel = if c.text("channel", "luminance") == "alpha" { Channel::Colour } else { Channel::Luminance };
+                if let Some((sw, sh)) = self.media.get(&asset).size() {
+                    let frame = frame_index;
+                    let (tx, ty, tw, th) = fit_rect(sw as f32, sh as f32, w, h, &t.fit);
+                    if let Some(pm) = self.media.sized(&asset, frame, tw.round().max(1.0) as u32, th.round().max(1.0) as u32, channel) {
+                        let pm = pm.clone();
+                        s.draw_scaled(&pm, tx, ty, tw, th, 1.0, true);
+                    }
+                }
+            } else if let Some(path) = mask_shape(c, w, h) {
+                s.fill(&path, Color::WHITE, 1.0);
+            }
+        }
+        let softness = c.clamped("softness", 0.0, 1.0, 0.15);
+        let radius = softness * w.min(h) * 0.25;
+        if radius > 0.5 {
+            // CSS blur(r) is a Gaussian with σ = r.
+            blur(&mut shape, radius);
+        }
+        if c.flag("invert") {
+            for p in shape.pixels_mut() {
+                let a = 255 - p.alpha();
+                *p = tiny_skia::PremultipliedColorU8::from_rgba(a, a, a, a).unwrap();
+            }
+        }
+        let mut mask = Mask::from_pixmap(shape.as_ref(), MaskType::Alpha);
+        let opacity = t.opacity.clamp(0.0, 1.0);
+        if opacity < 1.0 {
+            // destination-in at globalAlpha a keeps dst·(1 − a + a·mask).
+            for v in mask.data_mut() {
+                *v = ((1.0 - opacity) * 255.0 + opacity * *v as f32).round() as u8;
+            }
+        }
+        for target in targets {
+            self.pool[target].apply_mask(&mask);
+        }
+        self.masks.insert(layer.id.clone(), (key, mask));
+    }
+
+    fn apply_correction(&mut self, drawn: &[(usize, Option<usize>)], index: usize, layer: &Layer) {
+        let c = &layer.content;
+        let brightness = c.clamped("brightness", 0.0, 2.0, 1.0);
+        let contrast = c.clamped("contrast", 0.0, 2.0, 1.0);
+        let saturation = c.clamped("saturation", 0.0, 2.0, 1.0);
+        let hue = c.clamped("hue", -180.0, 180.0, 0.0);
+        if brightness == 1.0 && contrast == 1.0 && saturation == 1.0 && hue == 0.0 {
+            return;
+        }
+        let targets = Self::scope_targets(drawn, &self.theme.layers, index, &c.text("scope", "below-all"), &c.text("targetId", ""));
+        let sat = saturate_matrix(saturation);
+        let rot = hue_matrix(hue);
+        for target in targets {
+            for p in self.pool[target].pixels_mut() {
+                if p.alpha() == 0 {
+                    continue;
+                }
+                let mut v = unpremultiply(*p);
+                for ch in 0..3 {
+                    // brightness, then contrast, each clamped like the CSS filter chain.
+                    let x = (v[ch] / 255.0 * brightness).clamp(0.0, 1.0);
+                    v[ch] = ((x - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
+                }
+                let s = mul(&sat, [v[0], v[1], v[2]]).map(|x| x.clamp(0.0, 1.0));
+                let r = mul(&rot, s).map(|x| x.clamp(0.0, 1.0));
+                *p = premultiply([r[0] * 255.0, r[1] * 255.0, r[2] * 255.0, v[3]]);
+            }
+        }
+    }
+}
+
+fn bytemuck_u32(bytes: &[u8]) -> &[u32] {
+    let (head, body, tail) = unsafe { bytes.align_to::<u32>() };
+    assert!(head.is_empty() && tail.is_empty(), "frame buffer is not u32-aligned");
+    body
+}
+
+fn bytemuck_u32_mut(bytes: &mut [u8]) -> &mut [u32] {
+    let (head, body, tail) = unsafe { bytes.align_to_mut::<u32>() };
+    assert!(head.is_empty() && tail.is_empty(), "frame buffer is not u32-aligned");
+    body
+}
+
+fn mul(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+/// The Filter Effects `saturate` matrix.
+fn saturate_matrix(s: f32) -> [[f32; 3]; 3] {
+    [
+        [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s],
+        [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s],
+        [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s],
+    ]
+}
+
+/// The Filter Effects `hue-rotate` matrix.
+fn hue_matrix(deg: f32) -> [[f32; 3]; 3] {
+    let (sin, cos) = (deg * PI / 180.0).sin_cos();
+    [
+        [0.213 + cos * 0.787 - sin * 0.213, 0.715 - cos * 0.715 - sin * 0.715, 0.072 - cos * 0.072 + sin * 0.928],
+        [0.213 - cos * 0.213 + sin * 0.143, 0.715 + cos * 0.285 + sin * 0.140, 0.072 - cos * 0.072 - sin * 0.283],
+        [0.213 - cos * 0.213 - sin * 0.787, 0.715 - cos * 0.715 + sin * 0.715, 0.072 + cos * 0.928 + sin * 0.072],
+    ]
+}
+
+/// The mask's own shape in layer-local coordinates.
+fn mask_shape(c: &serde_json::Map<String, serde_json::Value>, w: f32, h: f32) -> Option<SkPath> {
+    let shape = c.text("shape", "circle");
+    match shape.as_str() {
+        "rectangle" => {
+            let r = (c.clamped("radius", 0.0, 1.0, 0.5) * w.min(h) / 2.0).min(w.min(h) / 2.0);
+            round_rect(w, h, r)
+        }
+        "triangle" => canvas::polyline(&[(w / 2.0, 0.0), (w, h), (0.0, h)], true),
+        "polygon" | "star" => {
+            let corners = c.clamped("points", 3.0, 12.0, 6.0).round().max(3.0) as usize;
+            let star = shape == "star";
+            let inner = c.clamped("innerRadius", 0.1, 0.9, 0.5);
+            let steps = if star { corners * 2 } else { corners };
+            let pts: Vec<(f32, f32)> = (0..steps)
+                .map(|step| {
+                    let angle = step as f32 / steps as f32 * PI * 2.0 - PI / 2.0;
+                    let k = if star && step % 2 == 1 { inner } else { 1.0 };
+                    (w / 2.0 + angle.cos() * w / 2.0 * k, h / 2.0 + angle.sin() * h / 2.0 * k)
+                })
+                .collect();
+            canvas::polyline(&pts, true)
+        }
+        _ => Rect::from_xywh(0.0, 0.0, w, h).map(PathBuilder::from_oval).flatten(),
+    }
+}
+
+fn round_rect(w: f32, h: f32, r: f32) -> Option<SkPath> {
+    if r <= 0.0 {
+        return Rect::from_xywh(0.0, 0.0, w, h).map(PathBuilder::from_rect);
+    }
+    let k = 0.552_284_8 * r;
+    let mut pb = PathBuilder::new();
+    pb.move_to(r, 0.0);
+    pb.line_to(w - r, 0.0);
+    pb.cubic_to(w - r + k, 0.0, w, r - k, w, r);
+    pb.line_to(w, h - r);
+    pb.cubic_to(w, h - r + k, w - r + k, h, w - r, h);
+    pb.line_to(r, h);
+    pb.cubic_to(r - k, h, 0.0, h - r + k, 0.0, h - r);
+    pb.line_to(0.0, r);
+    pb.cubic_to(0.0, r - k, r - k, 0.0, r, 0.0);
+    pb.close();
+    pb.finish()
+}
+
+/// The directory a theme id lives in, under the app's data directory.
+pub fn theme_dir(app_data: &Path, id: &str) -> Option<PathBuf> {
+    let ok = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    ok.then(|| app_data.join("themes").join(id))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn layer(id: &str, kind: &str, x: f32, y: f32, w: f32, h: f32, content: serde_json::Value) -> serde_json::Value {
+        json!({ "id": id, "type": kind, "visible": true,
+                "transform": { "x": x, "y": y, "width": w, "height": h, "rotation": 0, "opacity": 1, "fit": "contain" },
+                "content": content })
+    }
+
+    fn theme(layers: Vec<serde_json::Value>) -> ThemeDocument {
+        serde_json::from_value(json!({ "id": "test", "layers": layers })).unwrap()
+    }
+
+    fn telemetry() -> TelemetrySnapshot {
+        TelemetrySnapshot { cpu_usage: 42.0, cpu_temp: 55.0, cpu_freq: 4200.0, ..Default::default() }
+    }
+
+    fn out_dir() -> Option<PathBuf> {
+        std::env::var_os("AIO_RENDER_OUT").map(PathBuf::from)
+    }
+
+    fn save(name: &str, rgba: &[u8]) {
+        if let Some(dir) = out_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            image::save_buffer(dir.join(format!("{name}.png")), rgba, SIZE, SIZE, image::ColorType::Rgba8).unwrap();
+        }
+    }
+
+    /// Renders a frame per preset and a mixed theme; times them. Set
+    /// AIO_RENDER_OUT to a folder to look at the pictures.
+    #[test]
+    fn renders_every_layer_kind() {
+        let snap = telemetry();
+        let mut history = History::new();
+        history.record(Some(&snap));
+        let dir = std::env::temp_dir();
+        {
+            let t = theme(vec![layer("a", "text", 0.0, 0.0, 320.0, 320.0, json!({ "text": "" }))]);
+            let mut r = Renderer::new(t, &dir, 0);
+            let inputs = Inputs { telemetry: Some(&snap), history: &history, audio: AudioInput::default() };
+            r.render(0.0, &inputs);
+            let began = Instant::now();
+            for _ in 0..100 { r.render(0.0, &inputs); }
+            println!("empty layer: {:.3} ms", began.elapsed().as_secs_f64() * 10.0);
+        }
+        let presets = ["matrix", "starfield", "waves", "bars", "orbit", "ripples", "aurora", "lava", "harmonograph", "life", "boids", "snow"];
+        for preset in presets {
+            let t = theme(vec![layer("a", "animation", 0.0, 0.0, 320.0, 320.0, json!({ "preset": preset }))]);
+            let mut r = Renderer::new(t, &dir, 0);
+            let inputs = Inputs { telemetry: Some(&snap), history: &history, audio: AudioInput { level: 1.0, ..Default::default() } };
+            let mut worst = 0.0f64;
+            for f in 0..60 {
+                let began = Instant::now();
+                r.render(1000.0 + f as f64 * 33.3, &inputs);
+                worst = worst.max(began.elapsed().as_secs_f64() * 1000.0);
+            }
+            let began = Instant::now();
+            let rgba = r.render(3000.0, &inputs).to_vec();
+            let ms = began.elapsed().as_secs_f64() * 1000.0;
+            println!("{preset:>13}: {ms:.2} ms (worst {worst:.2})");
+            assert!(rgba.chunks_exact(4).any(|p| p[0] > 20 || p[1] > 20 || p[2] > 20), "{preset} drew nothing");
+            save(preset, &rgba);
+        }
+
+        let t = theme(vec![
+            layer("bg", "animation", 0.0, 0.0, 320.0, 320.0, json!({ "preset": "aurora" })),
+            layer("ring", "metrics", 60.0, 60.0, 200.0, 200.0, json!({ "metric": "cpu_temp", "style": "circular", "thickness": 14 })),
+            layer("clock", "text", 0.0, 10.0, 320.0, 50.0, json!({ "text": "{HH:MM} CPU {CPU}%", "fontSize": 28, "bold": true })),
+            layer("bar", "metrics", 20.0, 280.0, 280.0, 24.0, json!({ "metric": "cpu_usage", "style": "bar", "thickness": 10 })),
+            layer("m", "mask", 10.0, 10.0, 300.0, 300.0, json!({ "source": "shape", "shape": "circle", "softness": 0.1, "scope": "below-all" })),
+            layer("c", "correction", 0.0, 0.0, 320.0, 320.0, json!({ "hue": 40, "saturation": 1.3, "scope": "below-all" })),
+        ]);
+        let mut r = Renderer::new(t, &dir, 90);
+        let inputs = Inputs { telemetry: Some(&snap), history: &history, audio: AudioInput { level: 1.0, ..Default::default() } };
+        r.render(0.0, &inputs);
+        let began = Instant::now();
+        let rgba = r.render(1500.0, &inputs).to_vec();
+        println!("mixed theme: {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+        save("mixed", &rgba);
+        // The circle mask keeps the corners black.
+        assert_eq!(&rgba[0..3], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn text_tokens_resolve() {
+        let snap = telemetry();
+        let s = layers::resolve_text("CPU {cpu}% {CPU_TEMP}° GPU {GPU}", Some(&snap));
+        assert_eq!(s, "CPU 42% 55° GPU —");
+    }
+}
+
+#[cfg(test)]
+mod breakdown {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cost_per_layer() {
+        let snap = TelemetrySnapshot { cpu_usage: 42.0, cpu_temp: 55.0, ..Default::default() };
+        let mut history = History::new();
+        history.record(Some(&snap));
+        let l = |id: &str, kind: &str, x: f32, y: f32, w: f32, h: f32, c: serde_json::Value| json!({ "id": id, "type": kind, "visible": true,
+            "transform": { "x": x, "y": y, "width": w, "height": h, "rotation": 0, "opacity": 1, "fit": "contain" }, "content": c });
+        let cases = vec![
+            ("ring", l("ring", "metrics", 60.0, 60.0, 200.0, 200.0, json!({ "metric": "cpu_temp", "style": "circular", "thickness": 14 }))),
+            ("clock", l("clock", "text", 0.0, 10.0, 320.0, 50.0, json!({ "text": "{HH:MM} CPU {CPU}%", "fontSize": 28, "bold": true }))),
+            ("bar", l("bar", "metrics", 20.0, 280.0, 280.0, 24.0, json!({ "metric": "cpu_usage", "style": "bar", "thickness": 10 }))),
+            ("mask", l("m", "mask", 10.0, 10.0, 300.0, 300.0, json!({ "source": "shape", "shape": "circle", "softness": 0.1 }))),
+            ("correction", l("c", "correction", 0.0, 0.0, 320.0, 320.0, json!({ "hue": 40, "saturation": 1.3 }))),
+        ];
+        for (name, extra) in cases {
+            let bg = l("bg", "text", 0.0, 0.0, 320.0, 320.0, json!({ "text": "x", "fontSize": 300 }));
+            let t: ThemeDocument = serde_json::from_value(json!({ "id": "t", "layers": [bg, extra] })).unwrap();
+            let mut r = Renderer::new(t, &std::env::temp_dir(), 0);
+            let inputs = Inputs { telemetry: Some(&snap), history: &history, audio: AudioInput::default() };
+            r.render(0.0, &inputs);
+            let began = Instant::now();
+            for _ in 0..50 { r.render(0.0, &inputs); }
+            println!("{name:>11}: {:.3} ms", began.elapsed().as_secs_f64() * 1000.0 / 50.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod file_render {
+    use super::*;
+
+    /// Renders the theme in AIO_RENDER_THEME to AIO_RENDER_PNG, with CPU at
+    /// 42 % and 55 °C: for comparing against the app's own renderer.
+    #[test]
+    #[ignore]
+    fn render_theme_file() {
+        let dir = PathBuf::from(std::env::var("AIO_RENDER_THEME").expect("AIO_RENDER_THEME"));
+        let out = PathBuf::from(std::env::var("AIO_RENDER_PNG").expect("AIO_RENDER_PNG"));
+        let snap = TelemetrySnapshot { cpu_usage: 42.0, cpu_freq: 4200.0, cpu_temp: 55.0, ..Default::default() };
+        let mut history = History::new();
+        history.record(Some(&snap));
+        let mut r = Renderer::load(&dir, 0).unwrap();
+        let inputs = Inputs { telemetry: Some(&snap), history: &history, audio: AudioInput { level: 1.0, ..Default::default() } };
+        let rgba = r.render(0.0, &inputs).to_vec();
+        image::save_buffer(out, &rgba, SIZE, SIZE, image::ColorType::Rgba8).unwrap();
+    }
+}

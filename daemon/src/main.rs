@@ -8,6 +8,9 @@ mod engine;
 mod encoder;
 mod ipc;
 mod protocol;
+mod render;
+mod audio;
+mod player;
 mod telemetry;
 
 use std::io::ErrorKind;

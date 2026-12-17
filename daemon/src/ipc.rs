@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
+use crate::audio::AudioCapture;
 use crate::device::{self, Device, SIZE};
+use crate::player::Player;
 use crate::engine::StreamHandle;
 use crate::telemetry::{Telemetry, TelemetryConfig, TelemetrySnapshot};
 
@@ -27,6 +29,10 @@ const CMD_FORCE_KEYFRAME: u8 = 0x08;
 const CMD_SHUTDOWN: u8 = 0x09;
 const CMD_GET_TELEMETRY: u8 = 0x0a;
 const CMD_SET_TELEMETRY_CONFIG: u8 = 0x0b;
+/// Draw a saved theme in the daemon: `{"dir": ..., "rotation": 0|90|180|270}`.
+const CMD_PLAY_THEME: u8 = 0x0c;
+/// Stop drawing; the panel holds the last picture until frames arrive again.
+const CMD_STOP_THEME: u8 = 0x0d;
 
 // Daemon -> client
 const RESP: u8 = 0x81;
@@ -35,6 +41,8 @@ pub struct DaemonState {
     device: Arc<Mutex<Option<Device>>>,
     stream: Mutex<Option<StreamHandle>>,
     telemetry: Mutex<Option<Telemetry>>,
+    player: Mutex<Option<Player>>,
+    pub audio: AudioCapture,
     pub shutdown: AtomicBool,
 }
 
@@ -44,6 +52,8 @@ impl Default for DaemonState {
             device: Arc::new(Mutex::new(None)),
             stream: Mutex::new(None),
             telemetry: Mutex::new(None),
+            player: Mutex::new(None),
+            audio: AudioCapture::default(),
             shutdown: AtomicBool::new(false),
         }
     }
@@ -54,6 +64,26 @@ impl DaemonState {
         let mut t = self.telemetry.lock().unwrap();
         if t.is_none() {
             *t = Some(Telemetry::start());
+        }
+    }
+
+    /// The latest sensor readings, if telemetry has been started.
+    pub fn telemetry_snapshot(&self) -> Option<TelemetrySnapshot> {
+        self.telemetry.lock().unwrap().as_ref().map(|t| t.snapshot())
+    }
+
+    pub fn send_frame(&self, rgba: Vec<u8>) {
+        if let Some(handle) = self.stream.lock().unwrap().as_ref() {
+            handle.send_frame(rgba);
+        }
+    }
+
+    fn stop_player(&self) {
+        // Taken out of the lock first: stopping joins the thread, which may be
+        // waiting on the stream lock inside send_frame.
+        let player = self.player.lock().unwrap().take();
+        if let Some(mut p) = player {
+            p.stop();
         }
     }
 }
@@ -117,7 +147,7 @@ pub fn handle_conn(mut stream: TcpStream, state: Arc<DaemonState>) {
     }
 }
 
-fn dispatch(state: &DaemonState, mtype: u8, payload: &[u8]) -> Option<serde_json::Value> {
+fn dispatch(state: &Arc<DaemonState>, mtype: u8, payload: &[u8]) -> Option<serde_json::Value> {
     let r = match mtype {
         CMD_CONNECT => {
             let port = serde_json::from_slice::<serde_json::Value>(payload)
@@ -155,9 +185,15 @@ fn dispatch(state: &DaemonState, mtype: u8, payload: &[u8]) -> Option<serde_json
             }
             Ok(json!(null))
         }
+        CMD_PLAY_THEME => play_theme(state, payload).map(|id| json!({ "theme_id": id })),
+        CMD_STOP_THEME => {
+            state.stop_player();
+            Ok(json!(null))
+        }
         CMD_SHUTDOWN => {
             // Graceful: stop the encoder, release the device,
             // acknowledge, then signal the main loop to exit.
+            state.stop_player();
             stop_stream(state);
             *state.device.lock().unwrap() = None;
             state.shutdown.store(true, Ordering::Relaxed);
@@ -217,6 +253,7 @@ fn snapshot(state: &DaemonState) -> serde_json::Value {
             "width": d.resolution.map(|r| r.0).unwrap_or(SIZE),
             "height": d.resolution.map(|r| r.1).unwrap_or(SIZE),
             "brightness": d.brightness,
+            "playing": playing(state),
         }),
         None => json!({
             "daemon_version": env!("CARGO_PKG_VERSION"),
@@ -227,8 +264,13 @@ fn snapshot(state: &DaemonState) -> serde_json::Value {
             "width": SIZE,
             "height": SIZE,
             "brightness": 255,
+            "playing": playing(state),
         }),
     }
+}
+
+fn playing(state: &DaemonState) -> Option<String> {
+    state.player.lock().unwrap().as_ref().map(|p| p.theme_id.clone())
 }
 
 fn ensure_connected(state: &DaemonState) -> Result<(), String> {
@@ -262,6 +304,7 @@ fn connect(state: &DaemonState, port: Option<String>) -> Result<serde_json::Valu
 }
 
 fn disconnect(state: &DaemonState) {
+    state.stop_player();
     stop_stream(state);
     *state.device.lock().unwrap() = None;
 }
@@ -281,6 +324,25 @@ fn start_stream(state: &DaemonState, fps: u32, bitrate: u32) -> Result<(), Strin
     let handle = StreamHandle::start(state.device.clone(), fps.max(1).min(60), bitrate.max(50_000))?;
     *state.stream.lock().unwrap() = Some(handle);
     Ok(())
+}
+
+fn play_theme(state: &Arc<DaemonState>, payload: &[u8]) -> Result<String, String> {
+    let v: serde_json::Value = serde_json::from_slice(payload).map_err(|e| e.to_string())?;
+    let dir = v.get("dir").and_then(|d| d.as_str()).ok_or("dir is required")?;
+    let rotation = v.get("rotation").and_then(|r| r.as_u64()).unwrap_or(0) as u16;
+    let dir = std::path::PathBuf::from(dir);
+    if !dir.is_absolute() || !dir.join(crate::render::THEME_FILE).is_file() {
+        return Err(format!("no theme at {}", dir.display()));
+    }
+    state.stop_player();
+    let running = state.stream.lock().unwrap().is_some();
+    if !running {
+        start_stream(state, crate::encoder::DEFAULT_FPS, crate::encoder::DEFAULT_BITRATE)?;
+    }
+    let player = Player::start(state.clone(), dir, rotation, crate::encoder::DEFAULT_FPS)?;
+    let id = player.theme_id.clone();
+    *state.player.lock().unwrap() = Some(player);
+    Ok(id)
 }
 
 fn stop_stream(state: &DaemonState) {
