@@ -45,7 +45,7 @@ import {
 import { METRIC_DEFINITIONS, metricDefinition } from "../telemetry";
 import { AVAILABLE_TEXT_VARIABLES } from "../textVariables";
 import { readTextEffects } from "../textEffects";
-import { STANDARD_FONTS, fontLabel, useUserFonts, userFontValue, type UserFont } from "../fonts";
+import { STANDARD_FONTS, fontLabel, useInstalledFonts, useUserFonts, userFontValue, type UserFont } from "../fonts";
 import { isPlayable, SUPPORTED_MEDIA_ACCEPT } from "../mediaManager";
 import { RegionPicker, type Region } from "./RegionPicker";
 import { isLayerPlaying, restartLayer, setLayerPlaying } from "../playbackClock";
@@ -1419,9 +1419,15 @@ function FontSelect({
   onChange: (value: string) => void;
   onManageFonts: () => void;
 }) {
+  const installedFamilies = useInstalledFonts();
   const families = [...new Set(userFonts.map((font) => font.family))];
   const own = families.map((family) => ({ label: family, value: userFontValue(family) }));
-  const known = [...own, ...STANDARD_FONTS].some((font) => font.value === value);
+  // Installed fonts the other two groups do not already list.
+  const listed = new Set([...own, ...STANDARD_FONTS].map((font) => fontLabel(font.value).toLowerCase()));
+  const system = installedFamilies
+    .filter((family) => !listed.has(family.toLowerCase()))
+    .map((family) => ({ label: family, value: userFontValue(family) }));
+  const known = [...own, ...STANDARD_FONTS, ...system].some((font) => font.value === value);
   return (
     <select
       value={value}
@@ -1448,6 +1454,15 @@ function FontSelect({
           </option>
         ))}
       </optgroup>
+      {system.length > 0 && (
+        <optgroup label={t("Installed in Windows")}>
+          {system.map((font) => (
+            <option key={font.value} value={font.value} style={{ fontFamily: font.value }}>
+              {font.label}
+            </option>
+          ))}
+        </optgroup>
+      )}
       <option value={ADD_FONT}>{t("Add your own font…")}</option>
     </select>
   );

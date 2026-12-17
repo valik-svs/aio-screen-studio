@@ -103,6 +103,7 @@ pub fn run() {
             commands::applied_theme_id,
             commands::playback_status,
             commands::list_fonts,
+            commands::list_installed_fonts,
             commands::import_font,
             commands::read_font,
             commands::remove_font,

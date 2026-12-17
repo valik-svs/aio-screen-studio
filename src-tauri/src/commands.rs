@@ -124,6 +124,15 @@ pub fn list_fonts(app: tauri::AppHandle) -> Result<Vec<crate::fonts::UserFont>, 
     crate::fonts::list(&app)
 }
 
+/// The font families installed in Windows. The first call reads every font
+/// file, so it runs off the main thread.
+#[tauri::command]
+pub async fn list_installed_fonts() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(crate::fonts::installed_families)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// Copies a font file into the app's fonts folder; the daemon reloads its fonts.
 #[tauri::command]
 pub fn import_font(app: tauri::AppHandle, name: String, bytes: Vec<u8>) -> Result<crate::fonts::UserFont, String> {

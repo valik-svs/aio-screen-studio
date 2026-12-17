@@ -368,6 +368,7 @@ const RU: Record<string, string> = {
   "The font file must be larger than 0 bytes and at most 32 MB.": "Файл шрифта должен быть не пустым и не больше 32 МБ.",
   "Your fonts": "Мои шрифты",
   "Standard fonts": "Стандартные",
+  "Installed in Windows": "Установленные в системе",
   "Add your own font…": "Добавить свой шрифт…",
   "not on this computer": "нет на этом компьютере",
   Outline: "Обводка",

@@ -111,6 +111,31 @@ export async function removeUserFont(file: string): Promise<void> {
   publish(fonts.filter((font) => font.file !== file));
 }
 
+let installed: Promise<string[]> | null = null;
+
+/**
+ * Font families installed in Windows. Any of them draws on this computer, in
+ * the window and on the screen; the standard ones are also on every other.
+ */
+export function useInstalledFonts(): string[] {
+  const [families, setFamilies] = useState<string[]>([]);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    installed ??= invoke<string[]>("list_installed_fonts").catch(() => {
+      installed = null;
+      return [];
+    });
+    void installed.then((list) => {
+      if (alive) setFamilies(list);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return families;
+}
+
 /** The fonts the user added, kept current as they are added and removed. */
 export function useUserFonts(): UserFont[] {
   const [current, setCurrent] = useState(fonts);

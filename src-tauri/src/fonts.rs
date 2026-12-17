@@ -67,6 +67,27 @@ fn safe_name(original: &str) -> String {
     if trimmed.is_empty() { "font.ttf".into() } else { trimmed.to_string() }
 }
 
+/// Every family installed in Windows, for this user or for all, found the way
+/// the daemon's fontdb finds them, so a family picked here is one it draws.
+/// Read once: a font installed while the app runs shows after a restart.
+pub fn installed_families() -> Vec<String> {
+    static FAMILIES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FAMILIES
+        .get_or_init(|| {
+            let mut db = fontdb::Database::new();
+            db.load_system_fonts();
+            let mut families: Vec<String> = db
+                .faces()
+                .filter_map(|face| face.families.first().map(|(name, _)| name.trim().to_string()))
+                .filter(|name| !name.is_empty() && !name.starts_with('@'))
+                .collect();
+            families.sort_by_key(|name| name.to_lowercase());
+            families.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            families
+        })
+        .clone()
+}
+
 pub fn list(app: &AppHandle) -> Result<Vec<UserFont>, String> {
     let dir = fonts_dir(app)?;
     let Ok(entries) = fs::read_dir(&dir) else { return Ok(Vec::new()) };
@@ -138,6 +159,14 @@ mod tests {
         assert_eq!(family, "Bahnschrift");
         assert_eq!(weight, 400);
         assert!(!italic);
+    }
+
+    #[test]
+    fn installed_families_include_the_standard_ones() {
+        let families = installed_families();
+        for family in ["Arial", "Bahnschrift", "Segoe UI", "Times New Roman"] {
+            assert!(families.iter().any(|f| f == family), "{family} missing");
+        }
     }
 
     #[test]
