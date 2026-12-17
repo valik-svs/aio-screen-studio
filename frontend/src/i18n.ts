@@ -386,6 +386,7 @@ const RU: Record<string, string> = {
   beta: "бета",
   "not available yet": "пока недоступно",
   "The settings could not be saved.": "Настройки не удалось сохранить.",
+  "Settings could not be read; defaults are in use.": "Настройки не удалось прочитать, пока действуют стандартные.",
 
   // Properties panel controls
   Look: "Вид",

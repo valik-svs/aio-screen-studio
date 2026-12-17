@@ -104,6 +104,53 @@ export function EditorView({
   useEffect(() => setSelectedIds([]), [saved.id]);
 
   /**
+   * Editor shortcuts. A text field keeps its own keys (its Ctrl+Z undoes the
+   * typing, Delete deletes a character); everywhere else — the canvas, the
+   * layer list, a slider, a button that still has focus after a click — they
+   * act on the theme. Refs keep one listener for the editor's lifetime.
+   */
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const selectedRef = useRef(selectedIds);
+  selectedRef.current = selectedIds;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || (event.target && isTypingField(event.target))) return;
+      if (event.target instanceof HTMLElement && event.target.closest("[role='dialog']")) return;
+      const current = draftRef.current;
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if (mod && key === "z" && !event.shiftKey) {
+        event.preventDefault();
+        current.undo();
+      } else if (mod && (key === "y" || (key === "z" && event.shiftKey))) {
+        event.preventDefault();
+        current.redo();
+      } else if (mod && key === "s") {
+        event.preventDefault();
+        void current.save();
+      } else if (mod && key === "d" && selectedRef.current.length === 1) {
+        event.preventDefault();
+        const id = current.duplicateLayer(selectedRef.current[0]);
+        if (id) setSelectedIds([id]);
+      } else if (!mod && (event.key === "Delete" || event.key === "Backspace") && selectedRef.current.length > 0) {
+        // A locked layer is one the user protected: a stray key leaves it be.
+        const removable = selectedRef.current.filter(
+          (id) => !current.document?.layers.find((layer) => layer.id === id)?.locked,
+        );
+        if (removable.length === 0) return;
+        event.preventDefault();
+        current.beginGesture();
+        for (const id of removable) current.removeLayer(id);
+        current.endGesture();
+        setSelectedIds((ids) => ids.filter((id) => !removable.includes(id)));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  /**
    * One live sender, driven by the shared clock that also paints the preview,
    * so both render the same instant. It never overlaps itself: queuing frames
    * behind a slow one is what made the picture stutter. A tick that is skipped

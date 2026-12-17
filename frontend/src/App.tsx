@@ -623,7 +623,7 @@ export function App() {
 
           {settingsError && (
             <p className="field-error" role="alert">
-              {t("The settings could not be saved.")}
+              {t(settingsError)}
             </p>
           )}
           </div>

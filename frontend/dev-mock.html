@@ -25,6 +25,8 @@
 
         const seedId = "11111111-2222-4333-8444-555555555555";
         themes.set(seedId, emptyTheme(seedId, "mock theme"));
+        // Settings round-trip like the backend's: whatever was saved comes back.
+        let settings = {};
 
         async function invoke(command, args) {
           const payload = args || {};
@@ -33,10 +35,15 @@
               return { connected: false, port: "COM3", width: 320, height: 320 };
             case "get_telemetry":
               return {
-                cpu_usage: 42, cpu_freq: 4100, cpu_temp: 0,
+                cpu_usage: 42, cpu_freq: 4100, cpu_temp: 61,
                 gpu_usage: 61, gpu_freq: 1800, gpu_temp: 68, gpu_power: 150,
                 active_app: "mock", app_category: "idle",
               };
+            case "get_settings":
+              return structuredClone(settings);
+            case "save_settings":
+              settings = structuredClone(payload.settings);
+              return structuredClone(settings);
             case "list_themes":
               return [...themes.values()].map((t) => ({ id: t.id, name: t.name, version: t.version }));
             case "load_theme":
