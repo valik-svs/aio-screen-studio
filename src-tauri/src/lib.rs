@@ -7,6 +7,7 @@ mod theme_store;
 mod playback;
 mod region_picker;
 mod settings;
+mod window;
 
 use tauri::{
     menu::{Menu, MenuItem},
@@ -57,10 +58,7 @@ pub(crate) fn refresh_tray_menu(app: &tauri::AppHandle) -> Result<(), String> {
 }
 
 fn show_main(app: &tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
+    window::show(app);
 }
 
 pub fn run() {
@@ -103,6 +101,7 @@ pub fn run() {
             commands::end_theme_preview,
             commands::applied_theme_id,
             commands::playback_status,
+            commands::set_unsaved_work,
             commands::clear_screen,
             commands::save_theme_asset,
             commands::read_theme_asset,
@@ -170,6 +169,9 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 if let Err(error) = playback::startup(&handle) { eprintln!("Startup playback: {error}"); }
+                // Started minimised to the tray with the daemon drawing: the
+                // window has nothing to do from the first second.
+                window::sync_now(&handle);
             });
             Ok(())
         })
@@ -187,6 +189,7 @@ pub fn run() {
                 let handle = window.app_handle().clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     if let Err(error) = playback::end_preview(&handle) { eprintln!("Restore playback: {error}"); }
+                    window::sync_now(&handle);
                 });
             }
         })
@@ -194,6 +197,12 @@ pub fn run() {
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {
+        // Closing the last window is not quitting: the app lives in the tray,
+        // and the window comes back from there. Exit in the tray passes a code.
+        if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &event {
+            api.prevent_exit();
+            return;
+        }
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<commands::AppState>() {
                 commands::cleanup_on_exit(&state);

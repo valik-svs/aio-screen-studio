@@ -44,6 +44,7 @@ pub fn status(playback: &PlaybackState) -> PlaybackStatus {
 
 fn notify(app: &tauri::AppHandle, playback: &PlaybackState) {
     let _ = app.emit("playback-changed", status(playback));
+    crate::window::sync(app, crate::window::needed(app, playback));
 }
 
 pub type Playback = Mutex<PlaybackState>;

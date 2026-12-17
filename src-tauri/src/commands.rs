@@ -13,6 +13,17 @@ pub struct AppState {
     pub client: DaemonClient,
     pub playback: crate::playback::Playback,
     pub audio: crate::audio::AudioCapture,
+    /// The editor holds changes that are not saved; the window must survive.
+    pub unsaved_work: std::sync::atomic::AtomicBool,
+}
+
+/// The window reports unsaved edits, so closing it to the tray keeps them.
+#[tauri::command]
+pub fn set_unsaved_work(app: tauri::AppHandle, unsaved: bool) {
+    app.state::<AppState>().unsaved_work.store(unsaved, std::sync::atomic::Ordering::Relaxed);
+    if !unsaved {
+        crate::window::sync_now(&app);
+    }
 }
 
 #[tauri::command]

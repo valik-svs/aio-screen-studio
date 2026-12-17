@@ -136,6 +136,13 @@ export function App() {
     // it, which restarts this loop with the document that was just saved.
   }, [themeStore.appliedThemeId, themeStore.appliedInDaemon, themeStore.selectedTheme, irlActive, appSettings.displayRotation]);
 
+  // Unsaved edits keep the window alive when it is closed to the tray; without
+  // them it is closed for real while the daemon draws the panel.
+  useEffect(() => {
+    if (!isTauri()) return;
+    void invoke("set_unsaved_work", { unsaved: workspace === "editor" && editorDirty }).catch(() => {});
+  }, [workspace, editorDirty]);
+
   useEffect(() => {
     if (workspace !== "editor" && irlActive) {
       setIrlActive(false);
