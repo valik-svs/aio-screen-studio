@@ -429,8 +429,8 @@ h2 { font-size: 20px; font-weight: 600; margin: 0; }
 .metric-scale > summary { font-size: 11px; letter-spacing: 0; text-transform: none; }
 .metric-scale > .hint { margin: 0; }
 .animation-hint { margin: 0; line-height: 1.45; }
-.animation-direction { width: 100%; }
-.animation-direction button { flex: 1; width: auto; }
+.animation-direction, .animation-choice { width: 100%; }
+.animation-direction button, .animation-choice button { flex: 1; width: auto; white-space: nowrap; }
 /* The label keeps a column of its own and never wraps: at this width "Opacity
    (0-1)" broke in the middle of the bracket. */
 .slider-field { display: flex; align-items: center; gap: var(--s2); font-size: 11px; color: var(--muted); }

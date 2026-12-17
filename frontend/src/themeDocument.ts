@@ -364,7 +364,36 @@ export function nextLayerNumber(layers: ThemeLayer[], type: LayerType, prefix: s
 }
 
 /** Lightweight procedural effects rendered at the LCD's native resolution. */
-export type AnimationPreset = "matrix" | "starfield" | "waves" | "bars" | "orbit" | "ripples" | "aurora";
+export const ANIMATION_PRESETS = [
+  "matrix", "starfield", "waves", "bars", "orbit", "ripples", "aurora",
+  "fire", "plasma", "lava", "flow", "harmonograph", "tunnel", "life", "boids", "rain", "snow", "voronoi",
+] as const;
+export type AnimationPreset = (typeof ANIMATION_PRESETS)[number];
+
+/**
+ * The colours each preset starts with. Switching preset applies them: fire in
+ * Matrix green is never what anyone wanted.
+ */
+export const ANIMATION_PRESET_COLORS: Record<AnimationPreset, { color: string; color2: string }> = {
+  matrix: { color: "#57d98a", color2: "#0b3d22" },
+  starfield: { color: "#ffffff", color2: "#7aa2ff" },
+  waves: { color: "#5ec8ff", color2: "#7b5cff" },
+  bars: { color: "#8b7bff", color2: "#ff5ca8" },
+  orbit: { color: "#ffd166", color2: "#ef476f" },
+  ripples: { color: "#5ec8ff", color2: "#1b3b6f" },
+  aurora: { color: "#57d9a3", color2: "#7b5cff" },
+  fire: { color: "#ffc247", color2: "#c8261a" },
+  plasma: { color: "#ff4fd8", color2: "#2fd3ff" },
+  lava: { color: "#ffb03a", color2: "#d6204e" },
+  flow: { color: "#7fd8ff", color2: "#b06bff" },
+  harmonograph: { color: "#ffe08a", color2: "#ff5c7a" },
+  tunnel: { color: "#6be4ff", color2: "#3a1d8f" },
+  life: { color: "#8dff9a", color2: "#1f6b8f" },
+  boids: { color: "#ffffff", color2: "#5ec8ff" },
+  rain: { color: "#9cc9ff", color2: "#3a6bd6" },
+  snow: { color: "#ffffff", color2: "#a9c8ff" },
+  voronoi: { color: "#5ec8ff", color2: "#ff7ac8" },
+};
 
 export interface AnimationConfig {
   preset: AnimationPreset;
@@ -380,17 +409,28 @@ export interface AnimationConfig {
   audioSource: "none" | "system";
   reaction: "volume" | "spectrum" | "pulse";
   audioSensitivity: number;
+  /** Second colour: the far end of the gradient each preset paints with. */
+  color2: string;
+  /** Two-colour gradient, or every hue in turn. */
+  colorMode: "gradient" | "rainbow";
+  /** 0–0.97: how long moving things leave a trace behind them. */
+  trail: number;
+  /** -1–1: sideways push for fire, rain, snow and the flow field. */
+  wind: number;
+  /** 0.25–1: the share of the layer's pixels a per-pixel effect computes. */
+  detail: number;
+  /** Smooth the enlarged pixels, or keep them square for a retro look. */
+  smooth: boolean;
 }
 
 export function readAnimationConfig(content: Record<string, unknown>): AnimationConfig {
   const number = (value: unknown, min: number, max: number, fallback: number) =>
     typeof value === "number" && Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+  const preset: AnimationPreset = (ANIMATION_PRESETS as readonly unknown[]).includes(content.preset)
+    ? (content.preset as AnimationPreset)
+    : "matrix";
   return {
-    preset:
-      content.preset === "starfield" || content.preset === "waves" || content.preset === "bars" ||
-      content.preset === "orbit" || content.preset === "ripples" || content.preset === "aurora"
-        ? content.preset
-        : "matrix",
+    preset,
     color: typeof content.color === "string" ? content.color : "#57d98a",
     density: number(content.density, 0.1, 1, 0.6),
     speed: number(content.speed, 0.25, 4, 1),
@@ -399,6 +439,12 @@ export function readAnimationConfig(content: Record<string, unknown>): Animation
     audioSource: content.audioSource === "system" ? "system" : "none",
     reaction: content.reaction === "spectrum" || content.reaction === "pulse" ? content.reaction : "volume",
     audioSensitivity: number(content.audioSensitivity, 0.5, 2, 1),
+    color2: typeof content.color2 === "string" ? content.color2 : ANIMATION_PRESET_COLORS[preset].color2,
+    colorMode: content.colorMode === "rainbow" ? "rainbow" : "gradient",
+    trail: number(content.trail, 0, 0.97, 0.8),
+    wind: number(content.wind, -1, 1, 0),
+    detail: number(content.detail, 0.25, 1, 0.5),
+    smooth: content.smooth !== false,
   };
 }
 

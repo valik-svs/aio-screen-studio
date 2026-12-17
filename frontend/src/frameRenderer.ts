@@ -18,6 +18,7 @@ import { audioBands, audioLevel, audioSourceActive } from "./audioLevel";
 import { bakeLayer, endBakingFrame, primeBakedLayers, takeBakedLayer } from "./layerBaking";
 import { captureFrame } from "./captureManager";
 import { layerTime } from "./playbackClock";
+import { drawProceduralEffect } from "./proceduralEffects";
 import {
   getLatestTelemetry,
   metricDefinition,
@@ -549,6 +550,22 @@ export function drawAnimationLayer(ctx: CanvasRenderingContext2D, layer: ThemeLa
   ctx.beginPath();
   ctx.rect(0, 0, width, height);
   ctx.clip();
+
+  const procedural = drawProceduralEffect({
+    ctx,
+    key: layer.id,
+    config,
+    width,
+    height,
+    timestamp,
+    seconds: (timestamp / 1000) * config.speed * (config.direction === "reverse" ? -1 : 1),
+    level: driveLevel,
+    baseAlpha,
+  });
+  if (procedural) {
+    ctx.globalAlpha = baseAlpha;
+    return;
+  }
 
   if (config.preset !== "matrix") {
     drawAnimationPreset(ctx, config, width, height, timestamp, driveLevel, baseAlpha);

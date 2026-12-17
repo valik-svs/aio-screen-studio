@@ -30,6 +30,8 @@ import { ColorField, ScrubField, Section, Segmented, SliderField } from "./contr
 import {
   LCD_CANVAS_SIZE,
   readAnimationConfig,
+  ANIMATION_PRESET_COLORS,
+  type AnimationPreset,
   readCaptureConfig,
   readColorFilter,
   readCorrectionConfig,
@@ -72,7 +74,9 @@ const TEXT_VARIABLE_GROUPS = [
   { label: "GPU", variables: AVAILABLE_TEXT_VARIABLES.slice(11) },
 ];
 
-const ANIMATION_CONTROLS = {
+type AnimationExtra = "color2" | "colorMode" | "trail" | "wind" | "detail";
+
+const ANIMATION_CONTROLS: Record<AnimationPreset, { density: string; scale: string; hint: string; extras?: AnimationExtra[] }> = {
   matrix: { density: "Columns", scale: "Glyph size", hint: "Falling glyphs with a luminous trail." },
   starfield: { density: "Stars", scale: "Star size", hint: "Stars travel from the centre toward the edges." },
   waves: { density: "Wave lines", scale: "Wave height", hint: "Fine lines drift across the display." },
@@ -80,7 +84,18 @@ const ANIMATION_CONTROLS = {
   orbit: { density: "Particles", scale: "Orbit radius", hint: "Particles revolve on layered circular paths." },
   ripples: { density: "Rings", scale: "Ripple size", hint: "Soft rings expand out from the centre." },
   aurora: { density: "Ribbons", scale: "Ribbon width", hint: "Layered ribbons flow across the display." },
-} as const;
+  fire: { density: "Flame height", scale: "Flicker", hint: "The fire from DOOM on the PlayStation: heat rises, cools and drifts.", extras: ["color2", "colorMode", "wind", "detail"] },
+  plasma: { density: "Complexity", scale: "Pattern size", hint: "Interfering sine waves through a looping palette, a demoscene classic.", extras: ["color2", "colorMode", "detail"] },
+  lava: { density: "Blobs", scale: "Blob size", hint: "A lava lamp: blobs merge when they meet and part again.", extras: ["color2", "colorMode", "detail"] },
+  flow: { density: "Particles", scale: "Swirl size", hint: "Particles follow an invisible, slowly changing current.", extras: ["color2", "colorMode", "trail", "wind"] },
+  harmonograph: { density: "Line length", scale: "Figure size", hint: "Two pendulums draw a looping figure that slowly changes.", extras: ["color2", "colorMode", "trail"] },
+  tunnel: { density: "Segments", scale: "Depth", hint: "A flight down an endless striped tunnel.", extras: ["color2", "colorMode", "detail"] },
+  life: { density: "Starting cells", scale: "Cell size", hint: "Conway's Game of Life; it reseeds itself when it settles.", extras: ["color2", "colorMode", "trail"] },
+  boids: { density: "Birds", scale: "Bird size", hint: "A flock that keeps apart, lines up and stays together.", extras: ["color2", "colorMode", "trail", "wind"] },
+  rain: { density: "Drops", scale: "Drop size", hint: "Rain streaks; Reverse makes them rise like bubbles.", extras: ["color2", "colorMode", "wind"] },
+  snow: { density: "Flakes", scale: "Flake size", hint: "Snowflakes drifting down and swaying.", extras: ["color2", "colorMode", "wind"] },
+  voronoi: { density: "Cells", scale: "Border width", hint: "A mosaic of cells around slowly drifting points.", extras: ["color2", "colorMode", "detail"] },
+};
 
 const ALIGNMENTS = [
   { x: 0, y: 0, label: "Top left", Icon: ArrowUpLeft },
@@ -905,21 +920,38 @@ export function LayerProperties({
               <label className="field">
                 <span>{t("Preset")}</span>
                 <select value={animation.preset} onChange={(event) => {
-                  const preset = event.currentTarget.value;
-                  onPatchContent({ preset, reaction: preset !== "bars" && animation.reaction === "spectrum" ? "volume" : animation.reaction });
+                  const preset = event.currentTarget.value as AnimationPreset;
+                  onPatchContent({
+                    preset,
+                    ...ANIMATION_PRESET_COLORS[preset],
+                    reaction: preset !== "bars" && animation.reaction === "spectrum" ? "volume" : animation.reaction,
+                  });
                 }}>
                   <optgroup label={t("Digital")}>
                     <option value="matrix">{t("Matrix")}</option>
                     <option value="starfield">{t("Starfield")}</option>
                     <option value="bars">{t("Bars")}</option>
+                    <option value="life">{t("Game of Life")}</option>
                   </optgroup>
                   <optgroup label={t("Geometric")}>
                     <option value="orbit">{t("Orbit")}</option>
                     <option value="ripples">{t("Ripples")}</option>
+                    <option value="harmonograph">{t("Harmonograph")}</option>
+                    <option value="tunnel">{t("Tunnel")}</option>
+                    <option value="voronoi">{t("Cells")}</option>
                   </optgroup>
                   <optgroup label={t("Ambient")}>
                     <option value="waves">{t("Waves")}</option>
                     <option value="aurora">{t("Aurora")}</option>
+                    <option value="plasma">{t("Plasma")}</option>
+                    <option value="lava">{t("Lava lamp")}</option>
+                  </optgroup>
+                  <optgroup label={t("Nature")}>
+                    <option value="fire">{t("Fire")}</option>
+                    <option value="rain">{t("Rain")}</option>
+                    <option value="snow">{t("Snow")}</option>
+                    <option value="flow">{t("Flow field")}</option>
+                    <option value="boids">{t("Flock")}</option>
                   </optgroup>
                 </select>
               </label>
@@ -930,6 +962,29 @@ export function LayerProperties({
                 palette={palette}
                 onChange={(color) => onPatchContent({ color })}
               />
+              {controls.extras?.includes("color2") && animation.colorMode === "gradient" && (
+                <ColorField
+                  label="Second color"
+                  value={animation.color2}
+                  palette={palette}
+                  alpha={false}
+                  onChange={(color2) => onPatchContent({ color2 })}
+                />
+              )}
+              {controls.extras?.includes("colorMode") && (
+                <div className="toggle-group animation-choice" aria-label={t("Colors")}>
+                  {(["gradient", "rainbow"] as const).map((colorMode) => (
+                    <button
+                      key={colorMode}
+                      type="button"
+                      aria-pressed={animation.colorMode === colorMode}
+                      onClick={() => onPatchContent({ colorMode })}
+                    >
+                      {t(colorMode === "gradient" ? "Two colors" : "Rainbow")}
+                    </button>
+                  ))}
+                </div>
+              )}
               <SliderField
                 label={controls.density}
                 value={animation.density}
@@ -963,6 +1018,59 @@ export function LayerProperties({
                 defaultValue={1}
                 onChange={(speed) => onPatchContent({ speed })}
               />
+              {controls.extras?.includes("trail") && (
+                <SliderField
+                  label="Trail"
+                  value={animation.trail}
+                  min={0}
+                  max={0.97}
+                  step={0.01}
+                  scale={100}
+                  unit="%"
+                  defaultValue={0.8}
+                  onChange={(trail) => onPatchContent({ trail })}
+                />
+              )}
+              {controls.extras?.includes("wind") && (
+                <SliderField
+                  label="Wind"
+                  value={animation.wind}
+                  min={-1}
+                  max={1}
+                  step={0.05}
+                  scale={100}
+                  unit="%"
+                  defaultValue={0}
+                  onChange={(wind) => onPatchContent({ wind })}
+                />
+              )}
+              {controls.extras?.includes("detail") && (
+                <>
+                  <SliderField
+                    label="Detail"
+                    value={animation.detail}
+                    min={0.25}
+                    max={1}
+                    step={0.05}
+                    scale={100}
+                    unit="%"
+                    defaultValue={0.5}
+                    onChange={(detail) => onPatchContent({ detail })}
+                  />
+                  <div className="toggle-group animation-choice" aria-label={t("Pixels")}>
+                    {([true, false] as const).map((smooth) => (
+                      <button
+                        key={String(smooth)}
+                        type="button"
+                        aria-pressed={animation.smooth === smooth}
+                        onClick={() => onPatchContent({ smooth })}
+                      >
+                        {t(smooth ? "Smooth" : "Retro pixels")}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
               <div className="toggle-group animation-direction" aria-label={t("Direction")}>
                 {(["forward", "reverse"] as const).map((direction) => (
                   <button
