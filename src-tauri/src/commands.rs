@@ -13,7 +13,7 @@ pub struct AppState {
     pub client: DaemonClient,
     pub playback: crate::playback::Playback,
     pub audio: crate::audio::AudioCapture,
-    /// The editor holds changes that are not saved; the window must survive.
+    /// The editor holds changes that are not saved: closing asks first.
     pub unsaved_work: std::sync::atomic::AtomicBool,
     /// The window was closed to the tray. The live preview belongs to an open
     /// editor, so frames for it are dropped until the window is shown again.
@@ -24,9 +24,19 @@ pub struct AppState {
 #[tauri::command]
 pub fn set_unsaved_work(app: tauri::AppHandle, unsaved: bool) {
     app.state::<AppState>().unsaved_work.store(unsaved, std::sync::atomic::Ordering::Relaxed);
-    if !unsaved {
-        crate::window::sync_now(&app);
-    }
+}
+
+/// Closes the window to the tray after the user chose to drop unsaved edits.
+#[tauri::command]
+pub fn close_main_window(app: tauri::AppHandle) {
+    app.state::<AppState>().unsaved_work.store(false, std::sync::atomic::Ordering::Relaxed);
+    crate::window::close_to_tray(&app);
+}
+
+/// Exit from the tray, once the user chose to drop unsaved edits.
+#[tauri::command]
+pub fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
 }
 
 #[tauri::command]

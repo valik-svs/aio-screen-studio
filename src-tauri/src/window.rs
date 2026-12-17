@@ -7,7 +7,7 @@
 
 use std::sync::atomic::Ordering;
 
-use tauri::{Manager, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewWindowBuilder};
 
 use crate::commands::AppState;
 use crate::playback::PlaybackState;
@@ -15,11 +15,32 @@ use crate::playback::PlaybackState;
 const MAIN: &str = "main";
 
 /// A hidden window has work only when it draws the panel itself: the editor's
-/// live preview, or a theme the daemon cannot draw. Unsaved edits keep it too,
-/// or closing to the tray would throw them away.
-pub fn needed(app: &tauri::AppHandle, playback: &PlaybackState) -> bool {
-    let unsaved = app.state::<AppState>().unsaved_work.load(Ordering::Relaxed);
-    unsaved || playback.previewing || (playback.applied.is_some() && !playback.daemon && !playback.paused)
+/// live preview, or a theme the daemon cannot draw.
+pub fn needed(_app: &tauri::AppHandle, playback: &PlaybackState) -> bool {
+    playback.previewing || (playback.applied.is_some() && !playback.daemon && !playback.paused)
+}
+
+pub fn has_unsaved_work(app: &tauri::AppHandle) -> bool {
+    app.state::<AppState>().unsaved_work.load(Ordering::Relaxed)
+}
+
+/// What the close button does: hides the window, ends the live preview, which
+/// belongs to an open editor, and releases the window when nothing needs it.
+pub fn close_to_tray(app: &tauri::AppHandle) {
+    // Frames still in flight are dropped, so a late one cannot stop the daemon
+    // after the panel went back to the applied theme.
+    app.state::<AppState>().window_closed.store(true, Ordering::Relaxed);
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.emit("main-window-closed", ());
+        let _ = window.hide();
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = crate::playback::end_preview(&handle) {
+            eprintln!("Restore playback: {error}");
+        }
+        sync_now(&handle);
+    });
 }
 
 /// Closes the hidden window when it has nothing to do, or builds a hidden one

@@ -355,6 +355,9 @@ const RU: Record<string, string> = {
 
   // Dialogs
   "Leave without saving?": "Выйти без сохранения?",
+  "Close without saving?": "Закрыть без сохранения?",
+  "Exit without saving?": "Завершить без сохранения?",
+  "This theme has unsaved changes. They will be lost.": "В этой теме есть несохранённые изменения. Они будут потеряны.",
   "Don’t save": "Не сохранять",
   Cancel: "Отмена",
   Save: "Сохранить",

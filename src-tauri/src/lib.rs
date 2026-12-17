@@ -102,6 +102,8 @@ pub fn run() {
             commands::applied_theme_id,
             commands::playback_status,
             commands::set_unsaved_work,
+            commands::close_main_window,
+            commands::quit_app,
             commands::clear_screen,
             commands::save_theme_asset,
             commands::read_theme_asset,
@@ -126,7 +128,14 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => show_main(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        if window::has_unsaved_work(app) {
+                            show_main(app);
+                            let _ = app.emit("main-close-requested", "quit");
+                        } else {
+                            app.exit(0);
+                        }
+                    }
                     "playback" => {
                         let app = app.clone();
                         tauri::async_runtime::spawn_blocking(move || {
@@ -184,18 +193,14 @@ pub fn run() {
                     api.prevent_close();
                     return;
                 }
-                // The live preview ends with the window: the editor turns its
-                // switch off, and frames still in flight are dropped.
-                window.app_handle().state::<commands::AppState>()
-                    .window_closed.store(true, std::sync::atomic::Ordering::Relaxed);
-                let _ = window.emit("main-window-closed", ());
-                let _ = window.hide();
                 api.prevent_close();
-                let handle = window.app_handle().clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(error) = playback::end_preview(&handle) { eprintln!("Restore playback: {error}"); }
-                    window::sync_now(&handle);
-                });
+                if window::has_unsaved_work(window.app_handle()) {
+                    // The editor asks first; it closes the window itself once
+                    // the user agrees to lose the changes.
+                    let _ = window.emit("main-close-requested", "close");
+                    return;
+                }
+                window::close_to_tray(window.app_handle());
             }
         })
         .build(tauri::generate_context!())

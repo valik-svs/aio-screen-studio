@@ -37,6 +37,8 @@ export function App() {
     newThemeDialog.current?.showModal();
   };
   const leaveDialog = useRef<HTMLDialogElement>(null);
+  // Why the dialog asks: leaving the editor, closing the window or quitting.
+  const [leaveReason, setLeaveReason] = useState<"editor" | "close" | "quit">("editor");
   const pendingLeave = useRef<(() => void) | null>(null);
 
   const [selectedThemeId, setSelectedThemeId] = useState<string | null>(null);
@@ -160,14 +162,32 @@ export function App() {
   }, [workspace, irlActive]);
 
   /** Unsaved work is worth one question, never a silent loss. */
-  function leaveEditor(action: () => void) {
+  function leaveEditor(action: () => void, reason: "editor" | "close" | "quit" = "editor") {
     if (workspace === "editor" && editorDirty) {
+      setLeaveReason(reason);
       pendingLeave.current = action;
-      leaveDialog.current?.showModal();
+      if (!leaveDialog.current?.open) leaveDialog.current?.showModal();
       return;
     }
     action();
   }
+
+  // The close button and Exit in the tray ask here when the editor holds
+  // unsaved changes. Closing never hides an editor with them: there is no
+  // way back to it but through this window, so it is a choice to drop them.
+  const leaveEditorRef = useRef(leaveEditor);
+  leaveEditorRef.current = leaveEditor;
+  useEffect(() => {
+    if (!isTauri()) return;
+    const unlisten = listen<"close" | "quit">("main-close-requested", (event) => {
+      const quitting = event.payload === "quit";
+      leaveEditorRef.current(() => {
+        setWorkspace("themes");
+        void invoke(quitting ? "quit_app" : "close_main_window").catch(() => {});
+      }, quitting ? "quit" : "close");
+    });
+    return () => { void unlisten.then((stop) => stop()); };
+  }, []);
 
   return (
     <div className="app-shell">
@@ -392,8 +412,10 @@ export function App() {
 
       <dialog ref={leaveDialog} aria-labelledby="leave-title">
         <div className="dialog-content">
-          <h2 id="leave-title">{t("Leave without saving?")}</h2>
-          <p>{t("This theme has unsaved changes.")}</p>
+          <h2 id="leave-title">
+            {t(leaveReason === "close" ? "Close without saving?" : leaveReason === "quit" ? "Exit without saving?" : "Leave without saving?")}
+          </h2>
+          <p>{t(leaveReason === "editor" ? "This theme has unsaved changes." : "This theme has unsaved changes. They will be lost.")}</p>
           <div className="confirm-actions">
             <button
               className="secondary-button"
