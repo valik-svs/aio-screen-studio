@@ -84,17 +84,11 @@ const ANIMATION_CONTROLS: Record<AnimationPreset, { density: string; scale: stri
   orbit: { density: "Particles", scale: "Orbit radius", hint: "Particles revolve on layered circular paths." },
   ripples: { density: "Rings", scale: "Ripple size", hint: "Soft rings expand out from the centre." },
   aurora: { density: "Ribbons", scale: "Ribbon width", hint: "Layered ribbons flow across the display." },
-  fire: { density: "Flame height", scale: "Flicker", hint: "The fire from DOOM on the PlayStation: heat rises, cools and drifts.", extras: ["color2", "colorMode", "wind", "detail"] },
-  plasma: { density: "Complexity", scale: "Pattern size", hint: "Interfering sine waves through a looping palette, a demoscene classic.", extras: ["color2", "colorMode", "detail"] },
   lava: { density: "Blobs", scale: "Blob size", hint: "A lava lamp: blobs merge when they meet and part again.", extras: ["color2", "colorMode", "detail"] },
-  flow: { density: "Particles", scale: "Swirl size", hint: "Particles follow an invisible, slowly changing current.", extras: ["color2", "colorMode", "trail", "wind"] },
   harmonograph: { density: "Line length", scale: "Figure size", hint: "Two pendulums draw a looping figure that slowly changes.", extras: ["color2", "colorMode", "trail"] },
-  tunnel: { density: "Segments", scale: "Depth", hint: "A flight down an endless striped tunnel.", extras: ["color2", "colorMode", "detail"] },
   life: { density: "Starting cells", scale: "Cell size", hint: "Conway's Game of Life; it reseeds itself when it settles.", extras: ["color2", "colorMode", "trail"] },
   boids: { density: "Birds", scale: "Bird size", hint: "A flock that keeps apart, lines up and stays together.", extras: ["color2", "colorMode", "trail", "wind"] },
-  rain: { density: "Drops", scale: "Drop size", hint: "Rain streaks; Reverse makes them rise like bubbles.", extras: ["color2", "colorMode", "wind"] },
   snow: { density: "Flakes", scale: "Flake size", hint: "Snowflakes drifting down and swaying.", extras: ["color2", "colorMode", "wind"] },
-  voronoi: { density: "Cells", scale: "Border width", hint: "A mosaic of cells around slowly drifting points.", extras: ["color2", "colorMode", "detail"] },
 };
 
 const ALIGNMENTS = [
@@ -937,20 +931,14 @@ export function LayerProperties({
                     <option value="orbit">{t("Orbit")}</option>
                     <option value="ripples">{t("Ripples")}</option>
                     <option value="harmonograph">{t("Harmonograph")}</option>
-                    <option value="tunnel">{t("Tunnel")}</option>
-                    <option value="voronoi">{t("Cells")}</option>
                   </optgroup>
                   <optgroup label={t("Ambient")}>
                     <option value="waves">{t("Waves")}</option>
                     <option value="aurora">{t("Aurora")}</option>
-                    <option value="plasma">{t("Plasma")}</option>
                     <option value="lava">{t("Lava lamp")}</option>
                   </optgroup>
                   <optgroup label={t("Nature")}>
-                    <option value="fire">{t("Fire")}</option>
-                    <option value="rain">{t("Rain")}</option>
                     <option value="snow">{t("Snow")}</option>
-                    <option value="flow">{t("Flow field")}</option>
                     <option value="boids">{t("Flock")}</option>
                   </optgroup>
                 </select>

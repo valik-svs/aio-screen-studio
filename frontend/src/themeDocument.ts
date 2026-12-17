@@ -366,12 +366,12 @@ export function nextLayerNumber(layers: ThemeLayer[], type: LayerType, prefix: s
 /** Lightweight procedural effects rendered at the LCD's native resolution. */
 export const ANIMATION_PRESETS = [
   "matrix", "starfield", "waves", "bars", "orbit", "ripples", "aurora",
-  "fire", "plasma", "lava", "flow", "harmonograph", "tunnel", "life", "boids", "rain", "snow", "voronoi",
+  "lava", "harmonograph", "life", "boids", "snow",
 ] as const;
 export type AnimationPreset = (typeof ANIMATION_PRESETS)[number];
 
 /**
- * The colours each preset starts with. Switching preset applies them: fire in
+ * The colours each preset starts with. Switching preset applies them: snow in
  * Matrix green is never what anyone wanted.
  */
 export const ANIMATION_PRESET_COLORS: Record<AnimationPreset, { color: string; color2: string }> = {
@@ -382,17 +382,11 @@ export const ANIMATION_PRESET_COLORS: Record<AnimationPreset, { color: string; c
   orbit: { color: "#ffd166", color2: "#ef476f" },
   ripples: { color: "#5ec8ff", color2: "#1b3b6f" },
   aurora: { color: "#57d9a3", color2: "#7b5cff" },
-  fire: { color: "#ffc247", color2: "#c8261a" },
-  plasma: { color: "#ff4fd8", color2: "#2fd3ff" },
   lava: { color: "#ffb03a", color2: "#d6204e" },
-  flow: { color: "#7fd8ff", color2: "#b06bff" },
   harmonograph: { color: "#ffe08a", color2: "#ff5c7a" },
-  tunnel: { color: "#6be4ff", color2: "#3a1d8f" },
   life: { color: "#8dff9a", color2: "#1f6b8f" },
   boids: { color: "#ffffff", color2: "#5ec8ff" },
-  rain: { color: "#9cc9ff", color2: "#3a6bd6" },
   snow: { color: "#ffffff", color2: "#a9c8ff" },
-  voronoi: { color: "#5ec8ff", color2: "#ff7ac8" },
 };
 
 export interface AnimationConfig {
@@ -415,9 +409,9 @@ export interface AnimationConfig {
   colorMode: "gradient" | "rainbow";
   /** 0–0.97: how long moving things leave a trace behind them. */
   trail: number;
-  /** -1–1: sideways push for fire, rain, snow and the flow field. */
+  /** -1–1: sideways push for snow and the flock. */
   wind: number;
-  /** 0.25–1: the share of the layer's pixels a per-pixel effect computes. */
+  /** 0.25–1: the share of the layer's pixels the lava lamp computes. */
   detail: number;
   /** Smooth the enlarged pixels, or keep them square for a retro look. */
   smooth: boolean;

@@ -2,15 +2,17 @@
  * Procedural animation presets: classic demoscene and generative-art effects,
  * written from scratch for a 320 × 320 panel.
  *
- * Two kinds live here:
- * - Stateless effects (plasma, lava, tunnel, Voronoi, harmonograph, rain,
- *   snow) are pure functions of the layer clock, like the older presets.
- * - Simulations (fire, flow field, Game of Life, boids) carry state between
+ * Chosen for how little they cost: each draws in well under a millisecond and
+ * changes few pixels from frame to frame, which is what the video encoder pays
+ * for. Two kinds live here:
+ * - Stateless effects (lava, harmonograph, snow) are pure functions of the
+ *   layer clock, like the older presets.
+ * - Simulations (Game of Life, boids) carry state between
  *   frames, kept per layer. They step on a fixed tick, so a frame drawn twice
  *   for the same instant does not advance them twice.
  *
- * Per-pixel effects compute into a small buffer (its size set by `detail`) and
- * are scaled up when drawn, which is what keeps them cheap.
+ * The lava lamp computes into a small buffer (its size set by `detail`) and is
+ * scaled up when drawn, which is what keeps it cheap.
  */
 import type { AnimationConfig } from "./themeDocument";
 
@@ -42,20 +44,6 @@ function hash(n: number): number {
   return v - Math.floor(v);
 }
 
-/** Smooth 3D value noise in [0, 1]: what the flow field steers by. */
-function valueNoise(x: number, y: number, z: number): number {
-  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
-  const xf = x - xi, yf = y - yi, zf = z - zi;
-  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf), w = zf * zf * (3 - 2 * zf);
-  const h = (i: number, j: number, k: number) => hash(i * 157.31 + j * 311.7 + k * 74.7);
-  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-  return lerp(
-    lerp(lerp(h(xi, yi, zi), h(xi + 1, yi, zi), u), lerp(h(xi, yi + 1, zi), h(xi + 1, yi + 1, zi), u), v),
-    lerp(lerp(h(xi, yi, zi + 1), h(xi + 1, yi, zi + 1), u), lerp(h(xi, yi + 1, zi + 1), h(xi + 1, yi + 1, zi + 1), u), v),
-    w
-  );
-}
-
 /* ---------- palettes ---------- */
 
 type Stop = { at: number; rgb: Rgb; a: number };
@@ -85,22 +73,6 @@ function palette(key: string, build: () => Stop[]): Uint8ClampedArray {
 }
 
 const WHITE: Rgb = [255, 255, 255];
-
-/** A loop from colour to colour 2 and back, or the hue wheel. */
-function cyclicPalette(config: AnimationConfig): Uint8ClampedArray {
-  return palette(`cyc|${config.colorMode}|${config.color}|${config.color2}`, () => {
-    if (config.colorMode === "rainbow") {
-      return Array.from({ length: 13 }, (_, i) => ({ at: i / 12, rgb: hue(i / 12), a: 1 }));
-    }
-    const a = rgbOf(config.color), b = rgbOf(config.color2);
-    return [
-      { at: 0, rgb: b, a: 1 },
-      { at: 0.5, rgb: a, a: 1 },
-      { at: 0.75, rgb: mix(a, WHITE, 0.35), a: 1 },
-      { at: 1, rgb: b, a: 1 },
-    ];
-  });
-}
 
 /** Colour at a point of the gradient, for effects that draw with paths. */
 function shade(config: AnimationConfig, t: number): Rgb {
@@ -201,103 +173,6 @@ export interface EffectFrame {
   baseAlpha: number;
 }
 
-/** Fire from the PlayStation port of DOOM: heat rises, cools at random, drifts. */
-function fire(f: EffectFrame) {
-  const { config } = f;
-  const { w, h } = bufferSize(f.width, f.height, config.detail, 0.6);
-  const peak = Math.max(8, Math.round(((0.3 + config.density * 0.8) * h) / 2));
-  const state = stateFor(f.key, `fire|${w}|${h}`, () => ({ heat: new Uint8Array(w * h), clock: { last: f.timestamp, acc: 0 } }));
-  const spread = Math.max(1, Math.round(3 * config.scale));
-  const fuel = Math.round(peak * (0.55 + 0.45 * f.level));
-  const steps = ticksDue(state.clock, f.timestamp, 30 * config.speed);
-  for (let s = 0; s < steps; s++) {
-    const heat = state.heat;
-    // Uneven fuel along the base and an occasional extra cooling step give
-    // the flames ragged tongues instead of a flat top.
-    for (let x = 0; x < w; x++) heat[(h - 1) * w + x] = Math.round(fuel * (0.8 + Math.random() * 0.2));
-    for (let y = 1; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const src = y * w + x;
-        const value = heat[src];
-        if (value === 0) {
-          heat[src - w] = 0;
-          continue;
-        }
-        const r = Math.floor(Math.random() * (spread + 1));
-        let drift = 1 - r;
-        if (config.wind !== 0 && Math.random() < Math.abs(config.wind)) drift += config.wind > 0 ? 1 : -1;
-        const dx = (((x + drift) % w) + w) % w;
-        heat[(y - 1) * w + dx] = Math.max(0, value - (r & 1) - (Math.random() < 0.12 ? 1 : 0));
-      }
-    }
-  }
-  const lut = palette(`fire|${config.colorMode}|${config.color}|${config.color2}`, () => {
-    if (config.colorMode === "rainbow") {
-      return [
-        { at: 0, rgb: hue(0.75), a: 0 },
-        ...Array.from({ length: 6 }, (_, i) => ({ at: 0.1 + i * 0.15, rgb: hue(0.75 - i * 0.15), a: 1 })),
-        { at: 1, rgb: WHITE, a: 1 },
-      ];
-    }
-    const hot = rgbOf(config.color), edge = rgbOf(config.color2);
-    return [
-      { at: 0, rgb: edge, a: 0 },
-      { at: 0.12, rgb: edge, a: 0.6 },
-      { at: 0.35, rgb: edge, a: 1 },
-      { at: 0.7, rgb: hot, a: 1 },
-      { at: 0.94, rgb: mix(hot, WHITE, 0.35), a: 1 },
-      { at: 1, rgb: mix(hot, WHITE, 0.75), a: 1 },
-    ];
-  });
-  const surface = pixelSurface(`${f.key}|px`, w, h);
-  const data = surface.image.data;
-  const reverse = config.direction === "reverse";
-  for (let y = 0; y < h; y++) {
-    const row = reverse ? h - 1 - y : y;
-    for (let x = 0; x < w; x++) {
-      const i = Math.min(255, Math.round((state.heat[y * w + x] / peak) * 255)) * 4;
-      const o = (row * w + x) * 4;
-      data[o] = lut[i];
-      data[o + 1] = lut[i + 1];
-      data[o + 2] = lut[i + 2];
-      data[o + 3] = lut[i + 3];
-    }
-  }
-  present(f.ctx, surface, f.width, f.height, config.smooth);
-}
-
-/** Old-school plasma: four interfering sine fields through a looping palette. */
-function plasma(f: EffectFrame) {
-  const { config } = f;
-  const { w, h } = bufferSize(f.width, f.height, config.detail);
-  const surface = pixelSurface(`${f.key}|px`, w, h);
-  const data = surface.image.data;
-  const lut = cyclicPalette(config);
-  const freq = (4 + config.density * 16) / config.scale;
-  const t = f.seconds;
-  const shift = t * 40 + f.level * 40;
-  const cx = 0.5 + Math.sin(t * 0.37) * 0.4, cy = 0.5 + Math.cos(t * 0.29) * 0.4;
-  for (let y = 0; y < h; y++) {
-    const v = y / h;
-    const rowA = Math.sin(v * freq * 1.1 + t * 1.3);
-    for (let x = 0; x < w; x++) {
-      const u = x / w;
-      const value =
-        Math.sin(u * freq + t) +
-        rowA +
-        Math.sin((u + v) * freq * 0.7 + t * 0.7) +
-        Math.sin(Math.hypot(u - cx, v - cy) * freq * 1.6 - t * 1.1);
-      const i = (((value + 4) * 32 + shift) & 255) * 4;
-      const o = (y * w + x) * 4;
-      data[o] = lut[i];
-      data[o + 1] = lut[i + 1];
-      data[o + 2] = lut[i + 2];
-      data[o + 3] = 255;
-    }
-  }
-  present(f.ctx, surface, f.width, f.height, config.smooth);
-}
-
 /** Lava lamp: metaballs whose fields merge when they meet. */
 function lava(f: EffectFrame) {
   const { config } = f;
@@ -344,81 +219,6 @@ function lava(f: EffectFrame) {
   present(f.ctx, surface, f.width, f.height, config.smooth);
 }
 
-/** A flight down a striped tunnel, its mouth swaying. */
-function tunnel(f: EffectFrame) {
-  const { config } = f;
-  const { w, h } = bufferSize(f.width, f.height, config.detail);
-  const surface = pixelSurface(`${f.key}|px`, w, h);
-  const data = surface.image.data;
-  const lut = cyclicPalette(config);
-  const t = f.seconds;
-  const segments = Math.round(4 + config.density * 12);
-  const depth = 0.35 * config.scale;
-  const cx = w * (0.5 + Math.sin(t * 0.5) * 0.12), cy = h * (0.5 + Math.cos(t * 0.37) * 0.12);
-  const reach = Math.hypot(w, h) / 2;
-  const glow = 0.75 + f.level * 0.25;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const dx = x - cx, dy = y - cy;
-      const r = Math.hypot(dx, dy) + 0.5;
-      const u = (depth * reach) / r + t * 0.8;
-      const v = (Math.atan2(dy, dx) / (Math.PI * 2)) * segments + t * 0.15 * segments;
-      const check = 0.5 + 0.5 * Math.sin(u * Math.PI * 2) * Math.sin(v * Math.PI * 2);
-      const i = (Math.floor(check * 127 + u * 16) & 255) * 4;
-      const light = Math.min(1, (r / reach) * 2.2) * glow;
-      const o = (y * w + x) * 4;
-      data[o] = lut[i] * light;
-      data[o + 1] = lut[i + 1] * light;
-      data[o + 2] = lut[i + 2] * light;
-      data[o + 3] = 255;
-    }
-  }
-  present(f.ctx, surface, f.width, f.height, config.smooth);
-}
-
-/** Voronoi cells around drifting seeds, outlined where two cells meet. */
-function voronoi(f: EffectFrame) {
-  const { config } = f;
-  const { w, h } = bufferSize(f.width, f.height, config.detail, 0.6);
-  const surface = pixelSurface(`${f.key}|px`, w, h);
-  const data = surface.image.data;
-  const count = Math.round(4 + config.density * 28);
-  const t = f.seconds;
-  const sx = new Float32Array(count), sy = new Float32Array(count);
-  const colour: Rgb[] = [];
-  for (let s = 0; s < count; s++) {
-    sx[s] = w * (0.5 + 0.48 * Math.sin(t * (0.1 + hash(s * 1.7) * 0.25) + hash(s * 2.3) * 6.28));
-    sy[s] = h * (0.5 + 0.48 * Math.cos(t * (0.08 + hash(s * 3.1) * 0.22) + hash(s * 4.3) * 6.28));
-    colour.push(shade(config, config.colorMode === "rainbow" ? hash(s * 5.9) + t * 0.03 : hash(s * 5.9)));
-  }
-  const border = Math.max(0.3, 0.8 * config.scale * (w / 160));
-  const edge = mix(rgbOf(config.color), WHITE, 0.25);
-  const lift = 0.8 + f.level * 0.2;
-  const reach = Math.max(w, h) / Math.sqrt(count);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let d1 = Infinity, d2 = Infinity, near = 0;
-      for (let s = 0; s < count; s++) {
-        const dx = x - sx[s], dy = y - sy[s];
-        const d = dx * dx + dy * dy;
-        if (d < d1) { d2 = d1; d1 = d; near = s; }
-        else if (d < d2) d2 = d;
-      }
-      const a = Math.sqrt(d1), gap = Math.sqrt(d2) - a;
-      const o = (y * w + x) * 4;
-      if (gap < border) {
-        data[o] = edge[0]; data[o + 1] = edge[1]; data[o + 2] = edge[2];
-      } else {
-        const light = Math.max(0.25, 1 - a / reach) * lift;
-        const c = colour[near];
-        data[o] = c[0] * light; data[o + 1] = c[1] * light; data[o + 2] = c[2] * light;
-      }
-      data[o + 3] = 255;
-    }
-  }
-  present(f.ctx, surface, f.width, f.height, config.smooth);
-}
-
 /** A harmonograph pen: two slowly detuning pendulums drawing a looping figure. */
 function harmonograph(f: EffectFrame) {
   const { ctx, config } = f;
@@ -458,89 +258,27 @@ function harmonograph(f: EffectFrame) {
   ctx.fill();
 }
 
-/** Rain streaks or snowflakes; reverse makes them rise like bubbles. */
-function precipitation(f: EffectFrame, snow: boolean) {
+/** Snowflakes drifting down and swaying; reverse makes them rise like bubbles. */
+function snow(f: EffectFrame) {
   const { ctx, config } = f;
-  const count = Math.round((snow ? 20 : 30) + config.density * (snow ? 220 : 370));
+  const count = Math.round(20 + config.density * 220);
   const t = f.seconds * (0.75 + f.level * 0.5);
   const overscan = Math.abs(config.wind) * f.height * 0.8;
   const a = rgbOf(config.color), b = rgbOf(config.color2);
-  ctx.lineCap = "round";
   for (let d = 0; d < count; d++) {
     const depth = hash(d * 7.1);
-    const fall = snow ? 0.08 + depth * 0.12 : 0.6 + depth * 0.9;
-    const length = (snow ? 0 : 6 + depth * 12) * config.scale;
-    const span = f.height + length + 8;
-    const progress = ((((hash(d * 3.3) + t * fall) % 1) + 1) % 1);
-    const y = progress * span - length - 4;
-    const sway = snow ? Math.sin(t * (1 + depth) + d) * 6 * config.scale : 0;
+    const span = f.height + 8;
+    const progress = ((((hash(d * 3.3) + t * (0.08 + depth * 0.12)) % 1) + 1) % 1);
+    const y = progress * span - 4;
+    const sway = Math.sin(t * (1 + depth) + d) * 6 * config.scale;
     const x = hash(d * 1.9) * (f.width + overscan * 2) - overscan + config.wind * y * 0.8 + sway;
-    const colour = config.colorMode === "rainbow" ? hue(hash(d * 2.7)) : mix(b, a, depth);
     ctx.globalAlpha = f.baseAlpha * (0.35 + depth * 0.65);
-    if (snow) {
-      ctx.fillStyle = css(colour);
-      ctx.beginPath();
-      ctx.arc(x, y, (0.8 + depth * 2.2) * config.scale, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      ctx.strokeStyle = css(colour);
-      ctx.lineWidth = Math.max(0.8, (0.6 + depth) * config.scale);
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x + config.wind * length * 0.8, y + length);
-      ctx.stroke();
-    }
+    ctx.fillStyle = css(config.colorMode === "rainbow" ? hue(hash(d * 2.7)) : mix(b, a, depth));
+    ctx.beginPath();
+    ctx.arc(x, y, (0.8 + depth * 2.2) * config.scale, 0, Math.PI * 2);
+    ctx.fill();
   }
   ctx.globalAlpha = f.baseAlpha;
-}
-
-/** Particles carried along a slowly changing noise field, leaving trails. */
-function flow(f: EffectFrame) {
-  const { config } = f;
-  const count = Math.round(150 + config.density * 1850);
-  const state = stateFor(f.key, `flow|${count}`, () => {
-    const p = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      p[i * 3] = Math.random() * f.width;
-      p[i * 3 + 1] = Math.random() * f.height;
-      p[i * 3 + 2] = Math.random() * 200;
-    }
-    return { p, clock: { last: f.timestamp, acc: 0 }, z: 0 };
-  });
-  const surface = trailCanvas(f.key, f.width, f.height);
-  const tctx = surface.ctx;
-  const zoom = 0.006 / config.scale;
-  const stride = (1.4 + f.level * 0.8) * (config.direction === "reverse" ? -1 : 1);
-  const buckets = 8;
-  const steps = ticksDue(state.clock, f.timestamp, 30 * config.speed, 2);
-  for (let s = 0; s < steps; s++) {
-    fade(tctx, surface.canvas.width, surface.canvas.height, config.trail);
-    state.z += 0.004;
-    const paths: Path2D[] = Array.from({ length: buckets }, () => new Path2D());
-    const p = state.p;
-    for (let i = 0; i < count; i++) {
-      const x = p[i * 3], y = p[i * 3 + 1];
-      const angle = valueNoise(x * zoom, y * zoom, state.z) * Math.PI * 4 + config.wind * 1.2;
-      const nx = x + Math.cos(angle) * stride, ny = y + Math.sin(angle) * stride;
-      const bucket = Math.min(buckets - 1, Math.floor((((angle / (Math.PI * 2)) % 1) + 1) % 1 * buckets));
-      paths[bucket].moveTo(x, y);
-      paths[bucket].lineTo(nx, ny);
-      p[i * 3] = nx;
-      p[i * 3 + 1] = ny;
-      p[i * 3 + 2] -= 1;
-      if (p[i * 3 + 2] <= 0 || nx < 0 || ny < 0 || nx > f.width || ny > f.height) {
-        p[i * 3] = Math.random() * f.width;
-        p[i * 3 + 1] = Math.random() * f.height;
-        p[i * 3 + 2] = 60 + Math.random() * 200;
-      }
-    }
-    tctx.lineWidth = Math.max(0.6, config.scale * 0.9);
-    for (let b = 0; b < buckets; b++) {
-      tctx.strokeStyle = css(shade(config, config.colorMode === "rainbow" ? b / buckets + state.z : Math.abs(b / (buckets - 1) * 2 - 1)), 0.9);
-      tctx.stroke(paths[b]);
-    }
-  }
-  f.ctx.drawImage(surface.canvas, 0, 0, f.width, f.height);
 }
 
 /** Conway's Game of Life, reseeding itself when it settles. */
@@ -684,17 +422,10 @@ function boids(f: EffectFrame) {
 /** Draws one of the procedural presets. False when the preset is not one of them. */
 export function drawProceduralEffect(frame: EffectFrame): boolean {
   switch (frame.config.preset) {
-    case "fire": fire(frame); return true;
-    case "plasma": plasma(frame); return true;
     case "lava": lava(frame); return true;
-    case "tunnel": tunnel(frame); return true;
-    case "voronoi": voronoi(frame); return true;
     case "harmonograph": harmonograph(frame); return true;
-    case "rain": precipitation(frame, false); return true;
-    case "snow": precipitation(frame, true); return true;
-    case "flow": flow(frame); return true;
+    case "snow": snow(frame); return true;
     case "life": life(frame); return true;
     case "boids": boids(frame); return true;
     default: return false;
-  }
-}
+  }}
