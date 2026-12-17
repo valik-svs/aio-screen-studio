@@ -90,7 +90,8 @@ export function App() {
   useEffect(() => {
     const id = themeStore.appliedThemeId;
     const edited = themeStore.selectedTheme;
-    if (!isTauri() || !id || irlActive) {
+    // A theme the daemon draws needs nothing from this window.
+    if (!isTauri() || !id || irlActive || themeStore.appliedInDaemon) {
       setAppliedDocument(null);
       return;
     }
@@ -133,7 +134,7 @@ export function App() {
     };
     // selectedTheme is a dependency on purpose: saving the open theme replaces
     // it, which restarts this loop with the document that was just saved.
-  }, [themeStore.appliedThemeId, themeStore.selectedTheme, irlActive, appSettings.displayRotation]);
+  }, [themeStore.appliedThemeId, themeStore.appliedInDaemon, themeStore.selectedTheme, irlActive, appSettings.displayRotation]);
 
   useEffect(() => {
     if (workspace !== "editor" && irlActive) {

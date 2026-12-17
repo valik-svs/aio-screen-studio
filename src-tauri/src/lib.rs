@@ -102,6 +102,7 @@ pub fn run() {
             commands::applied_theme_frame_raw,
             commands::end_theme_preview,
             commands::applied_theme_id,
+            commands::playback_status,
             commands::clear_screen,
             commands::save_theme_asset,
             commands::read_theme_asset,

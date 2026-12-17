@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use crate::commands::AppState;
 
 const FRAME_BYTES: usize = 320 * 320 * 4;
@@ -19,6 +19,31 @@ pub struct PlaybackState {
     /// The daemon's encoder is running. Starting it again tears the current one
     /// down and starts a new encoder, which is what put garbage on the panel.
     pub streaming: bool,
+    /// The daemon is drawing the applied theme by itself. While it is, the app
+    /// sends no frames and its own render loop stands down.
+    pub daemon: bool,
+}
+
+/// What the window needs to know about the panel: which theme is applied and
+/// whether the daemon draws it, so it knows when to draw it itself.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackStatus {
+    pub theme_id: Option<String>,
+    pub daemon: bool,
+    pub paused: bool,
+}
+
+pub fn status(playback: &PlaybackState) -> PlaybackStatus {
+    PlaybackStatus {
+        theme_id: playback.applied.as_ref().map(|frame| frame.theme_id.clone()),
+        daemon: playback.daemon,
+        paused: playback.paused,
+    }
+}
+
+fn notify(app: &tauri::AppHandle, playback: &PlaybackState) {
+    let _ = app.emit("playback-changed", status(playback));
 }
 
 pub type Playback = Mutex<PlaybackState>;
@@ -77,6 +102,40 @@ fn state_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     app.path().app_data_dir().map(|path| path.join("applied-frame.json")).map_err(|e| e.to_string())
 }
 
+/// Has the daemon draw the applied theme. False when it cannot: a layer it
+/// does not draw yet, a daemon from before the player, or no panel. The caller
+/// then sends the stored picture, and the window's own loop keeps it moving.
+fn play_in_daemon(app: &tauri::AppHandle, state: &AppState, playback: &mut PlaybackState) -> bool {
+    let Some(theme_id) = playback.applied.as_ref().map(|frame| frame.theme_id.clone()) else {
+        playback.daemon = false;
+        return false;
+    };
+    let rotation = crate::settings::load(app).display_rotation;
+    let played = crate::theme_store::theme_dir(app, &theme_id)
+        .and_then(|dir| state.client.play_theme(&dir, rotation));
+    match played {
+        Ok(()) => {
+            // The daemon starts the encoder itself when none is running.
+            playback.streaming = true;
+            playback.daemon = true;
+            crate::diagnostics::record(app, "daemon.play", &theme_id);
+            true
+        }
+        Err(error) => {
+            playback.daemon = false;
+            crate::diagnostics::record(app, "daemon.play.fallback", &error);
+            false
+        }
+    }
+}
+
+fn stop_daemon_player(state: &AppState, playback: &mut PlaybackState) {
+    if playback.daemon {
+        let _ = state.client.stop_theme();
+        playback.daemon = false;
+    }
+}
+
 pub fn apply(app: &tauri::AppHandle, theme_id: String, rgba: Vec<u8>) -> Result<(), String> {
     validate_frame(&rgba)?;
     crate::theme_store::load(app, &theme_id)?;
@@ -88,19 +147,26 @@ pub fn apply(app: &tauri::AppHandle, theme_id: String, rgba: Vec<u8>) -> Result<
     let bytes = serde_json::to_vec(&applied).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(path.parent().ok_or("Missing data directory")?).map_err(|e| e.to_string())?;
     std::fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
-    if let Err(error) = send_locked(&state, &mut output, &applied.rgba) {
-        let _ = std::fs::remove_file(&temporary);
-        crate::diagnostics::record(app, "apply.failed", &error);
-        return Err(error);
+    let previous = output.applied.replace(applied);
+    if !play_in_daemon(app, &state, &mut output) {
+        let rgba = output.applied.as_ref().map(|frame| frame.rgba.clone()).unwrap_or_default();
+        if let Err(error) = send_locked(&state, &mut output, &rgba) {
+            let _ = std::fs::remove_file(&temporary);
+            output.applied = previous;
+            crate::diagnostics::record(app, "apply.failed", &error);
+            notify(app, &output);
+            return Err(error);
+        }
     }
     if let Err(error) = std::fs::rename(&temporary, &path) {
         let _ = std::fs::remove_file(&temporary);
-        return Err(format!("Frame sent, but startup state could not be saved: {error}"));
+        notify(app, &output);
+        return Err(format!("Theme is on the screen, but startup state could not be saved: {error}"));
     }
-    output.applied = Some(applied);
     output.previewing = false;
     output.paused = false;
-    crate::diagnostics::record(app, "apply.ok", "frame sent");
+    crate::diagnostics::record(app, "apply.ok", if output.daemon { "daemon draws it" } else { "frame sent" });
+    notify(app, &output);
     Ok(())
 }
 
@@ -108,26 +174,26 @@ pub fn preview(app: &tauri::AppHandle, rgba: Vec<u8>) -> Result<(), String> {
     validate_frame(&rgba)?;
     let state = app.state::<AppState>();
     let mut output = state.playback.lock().map_err(|e| e.to_string())?;
+    // The editor mirrors its own canvas; the daemon must not draw over it.
+    let was_daemon = output.daemon;
+    stop_daemon_player(&state, &mut output);
     send_locked(&state, &mut output, &rgba)?;
     output.previewing = true;
+    if was_daemon {
+        notify(app, &output);
+    }
     Ok(())
 }
 
-/// Pushes one frame of the theme that is already applied.
+/// Pushes one frame of the applied theme drawn by the window.
 ///
-/// `apply` sends a single picture and writes it to disk, which is all a still
-/// theme needs. One with animation, a clock or a metric needs to keep being
-/// drawn, and nothing did that once the editor was closed, so the panel held a
-/// frozen frame. This is the push for that loop: unlike `preview` it changes no
-/// state, so the applied theme stays applied and a later `end_preview` has
-/// nothing to restore.
+/// Only for a theme the daemon cannot draw itself: while it does, this is a
+/// no-op, and so it is while the editor mirrors or the tray has paused.
 pub fn keep_alive(app: &tauri::AppHandle, rgba: Vec<u8>) -> Result<(), String> {
     validate_frame(&rgba)?;
     let state = app.state::<AppState>();
     let mut output = state.playback.lock().map_err(|e| e.to_string())?;
-    if output.previewing || output.paused {
-        // The editor is mirroring, or playback is paused from the tray: either
-        // way this loop must not talk over it.
+    if output.daemon || output.previewing || output.paused {
         return Ok(());
     }
     send_locked(&state, &mut output, &rgba)
@@ -137,10 +203,36 @@ pub fn restore(app: &tauri::AppHandle, pause: bool) -> Result<(), String> {
     crate::diagnostics::record(app, if pause { "playback.pause" } else { "playback.play" }, "tray");
     let state = app.state::<AppState>();
     let mut output = state.playback.lock().map_err(|e| e.to_string())?;
-    let rgba = if pause { black_frame() } else { output.applied.as_ref().map(|frame| frame.rgba.clone()).unwrap_or_else(black_frame) };
-    send_locked(&state, &mut output, &rgba)?;
+    let drawn_by_daemon = !pause && play_in_daemon(app, &state, &mut output);
+    if !drawn_by_daemon {
+        stop_daemon_player(&state, &mut output);
+        let rgba = if pause { black_frame() } else { output.applied.as_ref().map(|frame| frame.rgba.clone()).unwrap_or_else(black_frame) };
+        if let Err(error) = send_locked(&state, &mut output, &rgba) {
+            notify(app, &output);
+            return Err(error);
+        }
+    }
     output.previewing = false;
     output.paused = pause;
+    notify(app, &output);
+    Ok(())
+}
+
+/// Restarts the daemon's drawing when what it draws has changed on disk or
+/// the display rotation changed. Nothing happens while the editor mirrors, the
+/// tray has paused, or the theme is another one.
+pub fn replay(app: &tauri::AppHandle, theme_id: Option<&str>) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut output = state.playback.lock().map_err(|e| e.to_string())?;
+    let same = match theme_id {
+        Some(id) => output.applied.as_ref().is_some_and(|frame| frame.theme_id == id),
+        None => true,
+    };
+    if !output.daemon || output.previewing || output.paused || !same {
+        return Ok(());
+    }
+    play_in_daemon(app, &state, &mut output);
+    notify(app, &output);
     Ok(())
 }
 
@@ -152,6 +244,7 @@ pub fn restore(app: &tauri::AppHandle, pause: bool) -> Result<(), String> {
 pub fn clear(app: &tauri::AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let mut output = state.playback.lock().map_err(|e| e.to_string())?;
+    stop_daemon_player(&state, &mut output);
     send_locked(&state, &mut output, &black_frame())?;
     output.applied = None;
     output.previewing = false;
@@ -161,6 +254,7 @@ pub fn clear(app: &tauri::AppHandle) -> Result<(), String> {
         let _ = std::fs::remove_file(path);
     }
     crate::diagnostics::record(app, "playback.clear", "theme removed");
+    notify(app, &output);
     Ok(())
 }
 

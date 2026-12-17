@@ -86,6 +86,24 @@ pub fn applied_theme_id(state: State<AppState>) -> Option<String> {
     state.playback.lock().ok()?.applied.as_ref().map(|frame| frame.theme_id.clone())
 }
 
+/// The applied theme and whether the daemon draws it. Changes after this are
+/// announced with the `playback-changed` event.
+#[tauri::command]
+pub fn playback_status(state: State<AppState>) -> Result<crate::playback::PlaybackStatus, String> {
+    let playback = state.playback.lock().map_err(|e| e.to_string())?;
+    Ok(crate::playback::status(&playback))
+}
+
+/// Lets the daemon pick up a change to what it is drawing, off the caller's thread.
+fn replay_in_background(app: &tauri::AppHandle, theme_id: Option<String>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = crate::playback::replay(&app, theme_id.as_deref()) {
+            eprintln!("Replay: {error}");
+        }
+    });
+}
+
 /// Best-effort: tell the daemon to release the device on app exit.
 pub fn cleanup_on_exit(state: &AppState) {
     let _ = state.client.disconnect();
@@ -170,8 +188,12 @@ pub fn save_settings(
     app: tauri::AppHandle,
     settings: crate::settings::Settings,
 ) -> Result<crate::settings::Settings, String> {
+    let rotation_before = crate::settings::load(&app).display_rotation;
     let saved = crate::settings::save(&app, settings)?;
     if let Err(error) = crate::refresh_tray_menu(&app) { eprintln!("Tray language: {error}"); }
+    if saved.display_rotation != rotation_before {
+        replay_in_background(&app, None);
+    }
     Ok(saved)
 }
 
@@ -265,14 +287,16 @@ pub fn load_theme(app: tauri::AppHandle, id: String) -> Result<theme_store::Them
     theme_store::load(&app, &id)
 }
 
-/// Atomically replace one existing local ThemeDocument v1. The LCD daemon is
-/// deliberately not contacted; rendering belongs to a later Apply stage.
+/// Atomically replace one existing local ThemeDocument v1. When the daemon is
+/// drawing this very theme it reloads it, so the panel shows what was saved.
 #[tauri::command]
 pub fn save_theme(
     app: tauri::AppHandle,
     document: theme_store::ThemeDocument,
 ) -> Result<theme_store::ThemeDocument, String> {
-    theme_store::save(&app, document)
+    let saved = theme_store::save(&app, document)?;
+    replay_in_background(&app, Some(saved.id.clone()));
+    Ok(saved)
 }
 
 /// Duplicate one existing local theme into a new UUID directory. The daemon is

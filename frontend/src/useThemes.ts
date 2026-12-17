@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   createAnimationLayer,
   createCaptureLayer,
@@ -27,6 +28,8 @@ import { preloadThemeMedia, renderThemeToRgba, renderThemeThumbnail } from "./fr
 import { fileExtension, mediaKindForFile } from "./mediaManager";
 import { t } from "./i18n";
 import { DEFAULT_THEMES, materialise, matchesDefault } from "./defaultThemes";
+
+type PlaybackStatus = { themeId: string | null; daemon: boolean; paused: boolean };
 
 /** Keeps one import inside what the local IPC channel can carry comfortably. */
 const MAX_ASSET_BYTES = 32 * 1024 * 1024;
@@ -86,6 +89,8 @@ export function useThemes() {
   const [catalogBusy, setCatalogBusy] = useState(false);
   const catalogPending = useRef(false);
   const [appliedThemeId, setAppliedThemeId] = useState<string | null>(null);
+  // The daemon draws the applied theme by itself; the window then draws nothing.
+  const [appliedInDaemon, setAppliedInDaemon] = useState(false);
   const [applyingTheme, setApplyingTheme] = useState(false);
   const thumbnailRequest = useRef(0);
   const [thumbnails, setThumbnails] = useState<Record<string, string>>(() => {
@@ -253,6 +258,19 @@ export function useThemes() {
   useEffect(() => {
     void loadThemes();
     return () => { thumbnailRequest.current++; };
+  }, []);
+
+  // Apply, the tray, the editor's live preview and startup all change who
+  // draws the panel; the app process announces each change.
+  useEffect(() => {
+    if (!isTauri()) return;
+    const take = (status: PlaybackStatus) => {
+      setAppliedThemeId(status.themeId);
+      setAppliedInDaemon(status.daemon);
+    };
+    void invoke<PlaybackStatus>("playback_status").then(take).catch(() => {});
+    const unlisten = listen<PlaybackStatus>("playback-changed", (event) => take(event.payload));
+    return () => { void unlisten.then((stop) => stop()); };
   }, []);
 
   /**
@@ -1070,6 +1088,7 @@ export function useThemes() {
     restoringDefaults,
     restoreDefaultThemes,
     appliedThemeId,
+    appliedInDaemon,
     applyingTheme,
     thumbnails,
     applyTheme,

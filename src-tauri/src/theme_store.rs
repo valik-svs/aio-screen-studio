@@ -216,6 +216,12 @@ pub fn read_asset(app: &AppHandle, theme_id: &str, asset_path: &str) -> Result<V
     fs::read(&file_path).map_err(|e| format!("Cannot read asset {}: {e}", file_path.display()))
 }
 
+/// Where one theme lives on disk, for the daemon to read it from.
+pub fn theme_dir(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    validate_identifier(id, "theme")?;
+    Ok(themes_root(app)?.join(id))
+}
+
 fn themes_root(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()

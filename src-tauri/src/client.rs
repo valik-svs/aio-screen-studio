@@ -24,6 +24,8 @@ const CMD_FORCE_KEYFRAME: u8 = 0x08;
 const CMD_SHUTDOWN: u8 = 0x09;
 const CMD_GET_TELEMETRY: u8 = 0x0a;
 const CMD_SET_TELEMETRY_CONFIG: u8 = 0x0b;
+const CMD_PLAY_THEME: u8 = 0x0c;
+const CMD_STOP_THEME: u8 = 0x0d;
 const RESP: u8 = 0x81;
 
 const DAEMON_ADDR: &str = "127.0.0.1:8848";
@@ -42,7 +44,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// The stream contract this build of the app expects from the daemon.
 /// It must match the daemons own STREAM_CONTRACT string.
-const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v9";
+const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v10-player";
 
 pub struct DaemonClient {
     stream: Mutex<Option<TcpStream>>,
@@ -215,6 +217,26 @@ impl DaemonClient {
             drop(s);
         }
         Ok(())
+    }
+
+    /// Has the daemon draw a saved theme on its own, with no frames from here.
+    /// Fails for a theme it cannot draw yet (a screen capture or a video
+    /// layer), and then the app draws it instead.
+    pub fn play_theme(&self, dir: &std::path::Path, rotation: u32) -> Result<(), String> {
+        // The contract check runs on INFO. Without it a daemon left over from a
+        // build that has no player would only answer "unknown command".
+        let _ = self.info();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "dir": dir.to_string_lossy(),
+            "rotation": rotation,
+        }))
+        .unwrap();
+        self.request(CMD_PLAY_THEME, &payload).map(|_| ())
+    }
+
+    /// Stops the daemon's own drawing; the stream stays up for frames from here.
+    pub fn stop_theme(&self) -> Result<(), String> {
+        self.request(CMD_STOP_THEME, &[]).map(|_| ())
     }
 
     /// Fetch the daemon's aggregated telemetry snapshot (real CPU/GPU values,
