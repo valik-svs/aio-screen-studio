@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window listens to events from the app process: playback changes, the close button and the region picker. Without this Tauri refuses every listen() call, and nothing reports it.",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}
