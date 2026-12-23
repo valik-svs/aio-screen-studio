@@ -3,6 +3,7 @@ import type { ThemeDocument, ThemeLayer } from "../themeDocument";
 import { LCD_CANVAS_SIZE } from "../themeDocument";
 import { drawThemeToCanvas, preloadThemeMedia } from "../frameRenderer";
 import { moveWithGuides, type LayerPosition } from "../canvasGeometry";
+import { materialUsesTelemetry } from "../materials";
 import { useTelemetry } from "../telemetry";
 import { useAudioLevel } from "../audioLevel";
 import { readAnimationConfig } from "../themeDocument";
@@ -107,6 +108,7 @@ export function CanvasStage({ document: theme, trial, onDropFiles, live, selecte
     (layer) =>
       layer.visible &&
       (layer.type === "metrics" ||
+        (layer.type === "animation" && materialUsesTelemetry(layer.content)) ||
         (layer.type === "text" && hasMetricVariables(String(layer.content.text ?? ""))))
   );
   const telemetry = useTelemetry(hasMetrics);

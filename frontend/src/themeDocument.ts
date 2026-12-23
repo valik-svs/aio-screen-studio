@@ -367,6 +367,7 @@ export function nextLayerNumber(layers: ThemeLayer[], type: LayerType, prefix: s
 export const ANIMATION_PRESETS = [
   "matrix", "starfield", "waves", "bars", "orbit", "ripples", "aurora",
   "lava", "harmonograph", "life", "boids", "snow",
+  "plasma",
 ] as const;
 export type AnimationPreset = (typeof ANIMATION_PRESETS)[number];
 
@@ -387,6 +388,8 @@ export const ANIMATION_PRESET_COLORS: Record<AnimationPreset, { color: string; c
   life: { color: "#8dff9a", color2: "#1f6b8f" },
   boids: { color: "#ffffff", color2: "#5ec8ff" },
   snow: { color: "#ffffff", color2: "#a9c8ff" },
+  // Painted from its own palettes: see `materials.ts`.
+  plasma: { color: "#c14a5a", color2: "#35244f" },
 };
 
 export interface AnimationConfig {

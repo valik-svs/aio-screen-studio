@@ -45,6 +45,7 @@ import { AnimationTiles, MetricTiles, ShapeTiles } from "./tiles";
 import { readTextEffects } from "../textEffects";
 import { STANDARD_FONTS, fontLabel, useInstalledFonts, useUserFonts, userFontValue, type UserFont } from "../fonts";
 import { isPlayable, SUPPORTED_MEDIA_ACCEPT } from "../mediaManager";
+import { MaterialControls } from "./MaterialControls";
 import { RegionPicker, type Region } from "./RegionPicker";
 import { isLayerPlaying, restartLayer, setLayerPlaying } from "../playbackClock";
 import { captureUnavailableReason, listCaptureWindows, type CaptureWindow } from "../captureManager";
@@ -128,6 +129,8 @@ const ANIMATION_CONTROLS: Record<keyof typeof ANIMATION_PRESET_COLORS, { density
   life: { density: "Starting cells", scale: "Cell size", hint: "Conway's Game of Life; it reseeds itself when it settles.", extras: ["color2", "colorMode", "trail"] },
   boids: { density: "Birds", scale: "Bird size", hint: "A flock that keeps apart, lines up and stays together.", extras: ["color2", "colorMode", "trail", "wind"] },
   snow: { density: "Flakes", scale: "Flake size", hint: "Snowflakes drifting down and swaying.", extras: ["color2", "colorMode", "wind"] },
+  // Has its own sliders: see `MaterialControls`.
+  plasma: { density: "", scale: "", hint: "Glowing cloth whose folds flow into one another." },
 };
 
 const ALIGNMENTS = [
@@ -973,21 +976,34 @@ export function LayerProperties({
         {layer.type === "animation" && (() => {
           const animation = readAnimationConfig(layer.content);
           const controls = ANIMATION_CONTROLS[animation.preset];
+          const tiles = (
+            <AnimationTiles
+              value={animation.preset}
+              content={layer.content}
+              onPick={(preset) => {
+                if (preset === animation.preset) return;
+                onPatchContent({
+                  preset,
+                  ...ANIMATION_PRESET_COLORS[preset],
+                  reaction: preset !== "bars" && animation.reaction === "spectrum" ? "volume" : animation.reaction,
+                });
+              }}
+            />
+          );
+          if (animation.preset === "plasma") {
+            return (
+              <div className="properties-group">
+                <span className="group-title">{t("Animation")}</span>
+                {tiles}
+                <p className="hint animation-hint">{t(controls.hint)}</p>
+                <MaterialControls content={layer.content} onPatchContent={onPatchContent} />
+              </div>
+            );
+          }
           return (
             <div className="properties-group">
               <span className="group-title">{t("Animation")}</span>
-              <AnimationTiles
-                value={animation.preset}
-                content={layer.content}
-                onPick={(preset) => {
-                  if (preset === animation.preset) return;
-                  onPatchContent({
-                    preset,
-                    ...ANIMATION_PRESET_COLORS[preset],
-                    reaction: preset !== "bars" && animation.reaction === "spectrum" ? "volume" : animation.reaction,
-                  });
-                }}
-              />
+              {tiles}
               <p className="hint animation-hint">{t(controls.hint)}</p>
               <ColorField
                 label="Color"

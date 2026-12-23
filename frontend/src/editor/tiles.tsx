@@ -46,7 +46,7 @@ function tileLayer(id: string, type: LayerType, width: number, height: number, c
 
 /** Richest first: the line patterns are the ones people know from everywhere. */
 const PRESET_ORDER: AnimationPreset[] = [
-  "lava", "harmonograph", "aurora", "matrix", "life", "boids", "snow", "starfield", "waves", "bars", "ripples", "orbit",
+  "plasma", "lava", "harmonograph", "aurora", "matrix", "life", "boids", "snow", "starfield", "waves", "bars", "ripples", "orbit",
 ];
 
 function AnimationPicture({ preset, content }: { preset: AnimationPreset; content?: Record<string, unknown> }) {

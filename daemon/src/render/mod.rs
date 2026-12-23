@@ -7,6 +7,7 @@
 mod animation;
 mod canvas;
 mod layers;
+mod material;
 pub use layers::Language;
 mod media;
 mod text;
@@ -146,6 +147,7 @@ impl Renderer {
         self.theme.layers.iter().any(|l| {
             l.visible
                 && (l.kind == "metrics"
+                    || (l.kind == "animation" && animation::Config::read(l).uses_telemetry(l))
                     || (l.kind == "text" && l.content.text("text", "").to_ascii_uppercase().contains("{CPU"))
                     || (l.kind == "text" && l.content.text("text", "").to_ascii_uppercase().contains("{GPU")))
         })
@@ -583,21 +585,21 @@ mod tests {
             for _ in 0..100 { r.render(0.0, &inputs); }
             println!("empty layer: {:.3} ms", began.elapsed().as_secs_f64() * 10.0);
         }
-        let presets = ["matrix", "starfield", "waves", "bars", "orbit", "ripples", "aurora", "lava", "harmonograph", "life", "boids", "snow"];
+        let presets = ["matrix", "starfield", "waves", "bars", "orbit", "ripples", "aurora", "lava", "harmonograph", "life", "boids", "snow", "plasma"];
         for preset in presets {
             let t = theme(vec![layer("a", "animation", 0.0, 0.0, 320.0, 320.0, json!({ "preset": preset }))]);
             let mut r = Renderer::new(t, &dir, 0);
             let inputs = Inputs { telemetry: Some(&snap), history: &history, audio: AudioInput { level: 1.0, ..Default::default() } };
-            let mut worst = 0.0f64;
-            for f in 0..60 {
-                let began = Instant::now();
-                r.render(1000.0 + f as f64 * 33.3, &inputs);
-                worst = worst.max(began.elapsed().as_secs_f64() * 1000.0);
-            }
-            let began = Instant::now();
-            let rgba = r.render(3000.0, &inputs).to_vec();
-            let ms = began.elapsed().as_secs_f64() * 1000.0;
-            println!("{preset:>13}: {ms:.2} ms (worst {worst:.2})");
+            let mut times: Vec<f64> = (0..180)
+                .map(|f| {
+                    let began = Instant::now();
+                    r.render(1000.0 + f as f64 * 33.4, &inputs);
+                    began.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            println!("{preset:>13}: median {:.2} ms, 95% under {:.2} ms", times[90], times[171]);
+            let rgba = r.render(7045.0, &inputs).to_vec();
             assert!(rgba.chunks_exact(4).any(|p| p[0] > 20 || p[1] > 20 || p[2] > 20), "{preset} drew nothing");
             save(preset, &rgba);
         }

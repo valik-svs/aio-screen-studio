@@ -10,6 +10,7 @@ import { EditorView } from "./editor/EditorView";
 import { FontSettings } from "./FontSettings";
 import { ThemeCardFace } from "./ThemeCardFace";
 import { LIVE_FPS, startLiveClock, stopLiveClock, subscribeLiveClock } from "./liveClock";
+import { materialUsesTelemetry } from "./materials";
 import { useTelemetry } from "./telemetry";
 import { hasMetricVariables } from "./textVariables";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -88,6 +89,7 @@ export function App() {
         (layer) =>
           layer.visible &&
           (layer.type === "metrics" ||
+            (layer.type === "animation" && materialUsesTelemetry(layer.content)) ||
             (layer.type === "text" && hasMetricVariables(String(layer.content.text ?? ""))))
       )
   );

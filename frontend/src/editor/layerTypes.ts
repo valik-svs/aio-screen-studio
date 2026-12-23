@@ -42,6 +42,7 @@ export const PRESET_LABELS: Record<AnimationPreset, string> = {
   life: "Game of Life",
   boids: "Flock",
   snow: "Snow",
+  plasma: "Silk",
 };
 
 export type MetricStyle = "circular" | "bar" | "graph" | "oscilloscope";

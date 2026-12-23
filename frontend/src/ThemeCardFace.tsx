@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { drawThemeToCanvas, preloadThemeMedia } from "./frameRenderer";
+import { materialUsesTelemetry } from "./materials";
 import { useTelemetry } from "./telemetry";
 import { hasMetricVariables } from "./textVariables";
 import { usePaintTurn } from "./paintTurns";
@@ -60,7 +61,9 @@ function LivePicture({ theme }: { theme: ThemeDocument }) {
     theme.layers.some(
       (layer) =>
         layer.visible &&
-        (layer.type === "metrics" || (layer.type === "text" && hasMetricVariables(String(layer.content.text ?? "")))),
+        (layer.type === "metrics" ||
+          (layer.type === "animation" && materialUsesTelemetry(layer.content)) ||
+          (layer.type === "text" && hasMetricVariables(String(layer.content.text ?? "")))),
     ),
   );
   usePaintTurn(() => {

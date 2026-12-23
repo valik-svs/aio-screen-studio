@@ -20,6 +20,7 @@ import { audioBands, audioLevel, audioSourceActive } from "./audioLevel";
 import { bakeLayer, endBakingFrame, primeBakedLayers, takeBakedLayer } from "./layerBaking";
 import { captureFrame } from "./captureManager";
 import { layerTime } from "./playbackClock";
+import { drawPlasma, readMaterialConfig } from "./materials";
 import { drawProceduralEffect } from "./proceduralEffects";
 import {
   getLatestTelemetry,
@@ -671,6 +672,12 @@ export function drawAnimationLayer(ctx: CanvasRenderingContext2D, layer: ThemeLa
   ctx.beginPath();
   ctx.rect(0, 0, width, height);
   ctx.clip();
+
+  if (config.preset === "plasma") {
+    const sound = config.audioSource === "system" ? driveLevel : null;
+    drawPlasma(ctx, layer.id, readMaterialConfig(layer.content), width, height, timestamp, config.speed, sound);
+    return;
+  }
 
   const procedural = drawProceduralEffect({
     ctx,
