@@ -41,7 +41,8 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../daemon/target/release/aio-screen-daemon.exe": "aio-screen-daemon.exe"
+      "../daemon/target/release/aio-screen-daemon.exe": "aio-screen-daemon.exe",
+      "../THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
     },
     "windows": {
       "nsis": {

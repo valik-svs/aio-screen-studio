@@ -141,7 +141,10 @@ npm run app:build
 В установщик входят:
 
 - приложение и WebView2-обвязка;
-- `aio-screen-daemon.exe` (кодек H.264 внутри него).
+- `aio-screen-daemon.exe` (кодек H.264 внутри него);
+- `THIRD_PARTY_NOTICES.txt` — лицензии всего, что попало в сборку. После
+  добавления или обновления зависимости пересоздайте его:
+  `node tools/third-party-notices.mjs` (нужны `npm ci` и `cargo`).
 
 Установщик удаляет `tools/ffmpeg/`, оставшуюся от версий, которые ещё
 запускали FFmpeg.
