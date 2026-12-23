@@ -17,6 +17,7 @@ import { hasMetricVariables } from "./textVariables";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { ThemeDocument } from "./themeDocument";
+import { loadThemeFile } from "./themeFiles";
 
 export function App() {
   const status = useDeviceStatus();
@@ -117,7 +118,7 @@ export function App() {
         applied = edited;
       } else {
         try {
-          applied = await invoke<ThemeDocument>("load_theme", { id });
+          applied = await loadThemeFile(id);
         } catch {
           return; // the theme is gone; the panel is blanked by the delete itself
         }

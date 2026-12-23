@@ -771,6 +771,11 @@ pub fn write_bake(
     bytes: &[u8],
 ) -> Result<(), String> {
     let path = bake_path(app, theme_id, key)?;
+    // A picture still on its way when its theme was deleted must not bring the
+    // folder back: one without a document stops the gallery from opening.
+    if !theme_dir(app, theme_id)?.join(THEME_FILE).is_file() {
+        return Err("The theme is no longer there".into());
+    }
     let directory = path.parent().ok_or("Cannot resolve the cache directory")?;
     fs::create_dir_all(directory).map_err(|e| format!("Cannot create the cache directory: {e}"))?;
 

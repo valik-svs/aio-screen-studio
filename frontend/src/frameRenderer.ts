@@ -407,7 +407,7 @@ function drawMediaLayer(
   const kind = typeof layer.content.kind === "string" ? layer.content.kind : "image";
   const speed = typeof layer.content.speed === "number" ? layer.content.speed : 1;
   const loop = layer.content.loop !== false;
-  const drawable = peekMediaDrawable(themeId, assetPath, kind, timestamp, speed, loop);
+  const drawable = peekMediaDrawable(themeId, assetPath, kind, layer.id, timestamp, speed, loop);
   if (!drawable) return;
 
   const size = drawableSize(drawable);
@@ -657,7 +657,8 @@ const MATRIX_GLYPHS = "01ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂ�
  * the same timestamp always paints the same frame — the editor preview and the
  * frame sent to the LCD cannot drift apart.
  */
-export function drawAnimationLayer(ctx: CanvasRenderingContext2D, layer: ThemeLayer, timestamp: number, level: number) {
+/** `key` names the layer's running state: a duplicated theme keeps the layer ids of its original. */
+export function drawAnimationLayer(ctx: CanvasRenderingContext2D, key: string, layer: ThemeLayer, timestamp: number, level: number) {
   const config = readAnimationConfig(layer.content);
   const { width, height } = layer.transform;
   const baseAlpha = ctx.globalAlpha;
@@ -675,13 +676,13 @@ export function drawAnimationLayer(ctx: CanvasRenderingContext2D, layer: ThemeLa
 
   if (config.preset === "plasma") {
     const sound = config.audioSource === "system" ? driveLevel : null;
-    drawPlasma(ctx, layer.id, readMaterialConfig(layer.content), width, height, timestamp, config.speed, sound);
+    drawPlasma(ctx, key, readMaterialConfig(layer.content), width, height, timestamp, config.speed, sound);
     return;
   }
 
   const procedural = drawProceduralEffect({
     ctx,
-    key: layer.id,
+    key,
     config,
     width,
     height,
@@ -950,7 +951,7 @@ function drawLayerContent(
   } else if (layer.type === "metrics") {
     drawMetricsLayer(ctx, layer, snapshot);
   } else if (layer.type === "animation") {
-    drawAnimationLayer(ctx, layer, layerTime(layer.id, now), audioLevel());
+    drawAnimationLayer(ctx, `${theme.id}/${layer.id}`, layer, layerTime(layer.id, now), audioLevel());
   } else if (layer.type === "capture") {
     drawCaptureLayer(ctx, layer);
   }
@@ -1013,7 +1014,7 @@ function paintMaskShape(
       // The layer's own clock, so an animated mask moves. This asked for time
       // zero, which meant a GIF or a video used as a mask stood on its first
       // frame for ever.
-      ? peekMediaDrawable(themeId, config.assetPath, config.assetKind, timestamp, speed, loop)
+      ? peekMediaDrawable(themeId, config.assetPath, config.assetKind, layer.id, timestamp, speed, loop)
       : null;
     if (drawable) {
       const size = drawableSize(drawable);
@@ -1282,21 +1283,19 @@ export function renderThemeThumbnail(theme: ThemeDocument): string {
 export async function preloadThemeMedia(theme: ThemeDocument): Promise<void> {
   // A font the user added must be registered before any text is drawn in it.
   await userFontsReady();
-  const assets = new Map<string, string>();
+  const loading: Promise<void>[] = [];
   for (const layer of theme.layers) {
     if (!layer.visible) continue;
     if (layer.type === "mask") {
       const mask = readMaskConfig(layer.content);
-      if (mask.source === "file" && mask.assetPath) assets.set(mask.assetPath, mask.assetKind);
+      if (mask.source === "file" && mask.assetPath) loading.push(preloadMedia(theme.id, mask.assetPath, mask.assetKind, layer.id));
       continue;
     }
     if (layer.type !== "media") continue;
     const assetPath = typeof layer.content.assetPath === "string" ? layer.content.assetPath : "";
     if (!assetPath) continue;
-    assets.set(assetPath, typeof layer.content.kind === "string" ? layer.content.kind : "image");
+    const kind = typeof layer.content.kind === "string" ? layer.content.kind : "image";
+    loading.push(preloadMedia(theme.id, assetPath, kind, layer.id));
   }
-  await Promise.all([
-    ...[...assets].map(([assetPath, kind]) => preloadMedia(theme.id, assetPath, kind)),
-    primeBakedLayers(theme.id, theme.layers),
-  ]);
+  await Promise.all([...loading, primeBakedLayers(theme.id, theme.layers)]);
 }

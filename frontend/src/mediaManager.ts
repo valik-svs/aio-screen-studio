@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { parseGIF, decompressFrames } from "gifuct-js";
 import type { AssetKind } from "./themeDocument";
-import { forgetBakedLayers } from "./layerBaking";
+import { forgetThemeBakes } from "./layerBaking";
 import { forgetMaskConversions } from "./maskConversions";
 
 interface BakedGifFrame {
@@ -14,17 +14,29 @@ interface BakedGif {
   totalDuration: number;
 }
 
-const blobUrlCache = new Map<string, string>();
+const blobUrlCache = new Map<string, Promise<string>>();
 const imageElementCache = new Map<string, Promise<HTMLImageElement>>();
 const bakedGifCache = new Map<string, Promise<BakedGif>>();
 
 /** Already decoded media, so the synchronous frame renderer can draw without awaiting. */
 const readyImages = new Map<string, HTMLImageElement>();
 const readyGifs = new Map<string, BakedGif>();
-const videoElementCache = new Map<string, Promise<HTMLVideoElement>>();
-const readyVideos = new Map<string, HTMLVideoElement>();
-/** Last render time seen per video, to tell a paused layer from a playing one. */
-const videoLastSeen = new Map<string, number>();
+
+interface VideoPlayer {
+  element: HTMLVideoElement;
+  /** Layer time it was last drawn at, and the wall-clock moment that time last changed. */
+  timestamp: number | null;
+  movedAt: number;
+  /** Wall-clock moment it was last drawn at all. */
+  drawnAt: number;
+}
+
+/**
+ * One player per layer: the element keeps one position, so two layers sharing
+ * it would pull each other back on every frame.
+ */
+const videoCache = new Map<string, Promise<VideoPlayer>>();
+const readyVideos = new Map<string, VideoPlayer>();
 
 /**
  * Formats the render pipeline can draw into an LCD frame.
@@ -62,29 +74,21 @@ function assetKey(themeId: string, assetPath: string): string {
   return `${themeId}::${assetPath}`;
 }
 
-export async function getAssetBlobUrl(themeId: string, assetPath: string): Promise<string> {
+export function getAssetBlobUrl(themeId: string, assetPath: string): Promise<string> {
+  if (!isTauri()) return Promise.resolve("");
   const key = assetKey(themeId, assetPath);
   const existing = blobUrlCache.get(key);
   if (existing) return existing;
 
-  if (!isTauri()) {
-    return "";
-  }
-
-  const bytes = await invoke<number[]>("read_theme_asset", {
-    themeId,
-    assetPath,
-  });
-
-  const uint8 = new Uint8Array(bytes);
-  let mimeType = "image/png";
-  if (assetPath.endsWith(".gif")) mimeType = "image/gif";
-  else if (assetPath.endsWith(".jpg") || assetPath.endsWith(".jpeg")) mimeType = "image/jpeg";
-  else if (assetPath.endsWith(".webp")) mimeType = "image/webp";
-  else if (assetPath.endsWith(".bmp")) mimeType = "image/bmp";
-
-  const blob = new Blob([uint8], { type: mimeType });
-  const url = URL.createObjectURL(blob);
+  const url = (async () => {
+    const bytes = await invoke<number[]>("read_theme_asset", { themeId, assetPath });
+    let mimeType = "image/png";
+    if (assetPath.endsWith(".gif")) mimeType = "image/gif";
+    else if (assetPath.endsWith(".jpg") || assetPath.endsWith(".jpeg")) mimeType = "image/jpeg";
+    else if (assetPath.endsWith(".webp")) mimeType = "image/webp";
+    else if (assetPath.endsWith(".bmp")) mimeType = "image/bmp";
+    return URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mimeType }));
+  })();
   blobUrlCache.set(key, url);
   return url;
 }
@@ -104,10 +108,6 @@ export function loadStaticImage(themeId: string, assetPath: string): Promise<HTM
       img.src = url;
     });
     readyImages.set(key, image);
-    // A frame drawn before this finished had nothing to draw, and a media layer
-    // baked from that frame would stay empty for good: its fingerprint says
-    // nothing about whether the file had decoded yet.
-    forgetBakedLayers();
     return image;
   })();
 
@@ -196,9 +196,13 @@ export function isPlayable(assetPath: string, kind: string): boolean {
   return isAnimated(assetPath, kind) || isVideo(assetPath, kind);
 }
 
-async function loadVideo(themeId: string, assetPath: string): Promise<HTMLVideoElement> {
-  const key = assetKey(themeId, assetPath);
-  const existing = videoElementCache.get(key);
+function videoKey(themeId: string, assetPath: string, layerId: string): string {
+  return `${assetKey(themeId, assetPath)}::${layerId}`;
+}
+
+function loadVideo(themeId: string, assetPath: string, layerId: string): Promise<VideoPlayer> {
+  const key = videoKey(themeId, assetPath, layerId);
+  const existing = videoCache.get(key);
   if (existing) return existing;
 
   const promise = (async () => {
@@ -219,14 +223,51 @@ async function loadVideo(themeId: string, assetPath: string): Promise<HTMLVideoE
     } catch {
       // Autoplay was refused: the first render will try again.
     }
-    readyVideos.set(key, element);
-    forgetBakedLayers();
-    return element;
+    const now = performance.now();
+    const player = { element, timestamp: null, movedAt: now, drawnAt: now };
+    readyVideos.set(key, player);
+    videoSweep ??= setInterval(sweepVideos, 2000);
+    return player;
   })();
 
-  videoElementCache.set(key, promise);
+  videoCache.set(key, promise);
   return promise;
 }
+
+/** A video nobody has drawn for this long stops decoding, and later lets go of its file. */
+const VIDEO_PAUSE_MS = 2000;
+const VIDEO_RELEASE_MS = 30_000;
+let videoSweep: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * Stops the videos of layers that are gone: deleted, hidden, or in a theme that
+ * is no longer open. One that is drawn again resumes or loads again.
+ */
+function sweepVideos(): void {
+  const now = performance.now();
+  for (const [key, player] of readyVideos) {
+    const idle = now - player.drawnAt;
+    if (idle > VIDEO_RELEASE_MS) releaseVideo(key, player);
+    else if (idle > VIDEO_PAUSE_MS && !player.element.paused) player.element.pause();
+  }
+  if (readyVideos.size === 0 && videoSweep !== null) {
+    clearInterval(videoSweep);
+    videoSweep = null;
+  }
+}
+
+function releaseVideo(key: string, { element }: VideoPlayer): void {
+  // It keeps decoding and holding its blob until it is told to let go.
+  element.onerror = null;
+  element.pause();
+  element.removeAttribute("src");
+  element.load();
+  videoCache.delete(key);
+  readyVideos.delete(key);
+}
+
+/** How long a layer's time has to stand still before its video is paused. */
+const VIDEO_FROZEN_MS = 150;
 
 /**
  * Hands back the video element to draw, after nudging it to match the layer.
@@ -236,28 +277,27 @@ async function loadVideo(themeId: string, assetPath: string): Promise<HTMLVideoE
  * here is what the layer controls actually mean — speed, looping, and whether
  * the layer is paused, which shows up as a render time that has stopped moving.
  */
-function videoFrame(
-  key: string,
-  element: HTMLVideoElement,
-  timestamp: number,
-  speed: number,
-  loop: boolean
-): CanvasImageSource | null {
+function videoFrame(player: VideoPlayer, timestamp: number, speed: number, loop: boolean): CanvasImageSource | null {
+  const { element, timestamp: previous } = player;
+  const now = performance.now();
+  player.drawnAt = now;
   if (!element.videoWidth || !element.videoHeight) return null;
 
   const rate = Number.isFinite(speed) && speed > 0 ? speed : 1;
   if (element.playbackRate !== rate) element.playbackRate = rate;
   if (element.loop !== loop) element.loop = loop;
 
-  const previous = videoLastSeen.get(key);
-  videoLastSeen.set(key, timestamp);
+  player.timestamp = timestamp;
+  if (previous === null || Math.abs(timestamp - previous) >= 1) player.movedAt = now;
 
-  if (previous !== undefined && timestamp < previous - 50) {
+  if (previous !== null && timestamp < previous - 50) {
     // The layer clock went backwards: the layer was restarted.
     element.currentTime = 0;
   }
 
-  const frozen = previous !== undefined && Math.abs(timestamp - previous) < 1;
+  // The editor and the panel draw the same instant one after the other, so a
+  // single repeated time does not mean the layer is paused.
+  const frozen = now - player.movedAt > VIDEO_FROZEN_MS;
   if (frozen && !element.paused) {
     element.pause();
   } else if (!frozen && element.paused && !element.ended) {
@@ -287,50 +327,28 @@ function gifFrameAt(
 }
 
 /**
- * Returns the currently active frame image/canvas for rendering
- */
-export async function getMediaDrawable(
-  themeId: string,
-  assetPath: string,
-  kind: string,
-  timestamp = performance.now(),
-  speed = 1,
-  loop = true
-): Promise<CanvasImageSource | null> {
-  try {
-    if (isVideo(assetPath, kind)) {
-      const element = await loadVideo(themeId, assetPath);
-      return videoFrame(assetKey(themeId, assetPath), element, timestamp, speed, loop);
-    }
-    if (isAnimated(assetPath, kind)) {
-      const gif = await loadBakedGif(themeId, assetPath);
-      return gifFrameAt(gif, timestamp, speed, loop);
-    }
-    return await loadStaticImage(themeId, assetPath);
-  } catch (err) {
-    console.warn(`Could not load media drawable for ${assetPath}:`, err);
-    return null;
-  }
-}
-
-/**
- * Synchronous counterpart of `getMediaDrawable`: returns a drawable only when the
- * asset has already been decoded by `getMediaDrawable`/`preloadMedia`.
- * The frame renderer must stay synchronous, so callers preload before rendering.
+ * Returns what a layer shows of a media file at `timestamp`, or null while the
+ * file has not been decoded by `preloadMedia` yet: the frame renderer is
+ * synchronous and cannot wait for it.
  */
 export function peekMediaDrawable(
   themeId: string,
   assetPath: string,
   kind: string,
+  layerId: string,
   timestamp = performance.now(),
   speed = 1,
   loop = true
 ): CanvasImageSource | null {
-  const key = assetKey(themeId, assetPath);
   if (isVideo(assetPath, kind)) {
-    const element = readyVideos.get(key);
-    return element ? videoFrame(key, element, timestamp, speed, loop) : null;
+    const key = videoKey(themeId, assetPath, layerId);
+    const player = readyVideos.get(key);
+    if (player) return videoFrame(player, timestamp, speed, loop);
+    // Released while it was off screen: bring it back.
+    if (!videoCache.has(key)) void preloadMedia(themeId, assetPath, kind, layerId);
+    return null;
   }
+  const key = assetKey(themeId, assetPath);
   if (isAnimated(assetPath, kind)) {
     const gif = readyGifs.get(key);
     return gif ? gifFrameAt(gif, timestamp, speed, loop) : null;
@@ -338,10 +356,15 @@ export function peekMediaDrawable(
   return readyImages.get(key) ?? null;
 }
 
+/** Whether a still picture has been decoded, so a layer drawn with it is complete. */
+export function isImageReady(themeId: string, assetPath: string): boolean {
+  return readyImages.has(assetKey(themeId, assetPath));
+}
+
 /** Decodes an asset once so later synchronous renders can draw it. */
-export async function preloadMedia(themeId: string, assetPath: string, kind: string): Promise<void> {
+export async function preloadMedia(themeId: string, assetPath: string, kind: string, layerId: string): Promise<void> {
   try {
-    if (isVideo(assetPath, kind)) await loadVideo(themeId, assetPath);
+    if (isVideo(assetPath, kind)) await loadVideo(themeId, assetPath, layerId);
     else if (isAnimated(assetPath, kind)) await loadBakedGif(themeId, assetPath);
     else await loadStaticImage(themeId, assetPath);
   } catch (err) {
@@ -349,28 +372,16 @@ export async function preloadMedia(themeId: string, assetPath: string, kind: str
   }
 }
 
-/** Drops cached decodes and blob URLs for one asset, e.g. after it was replaced. */
-export function forgetMedia(themeId: string, assetPath: string): void {
-  const key = assetKey(themeId, assetPath);
-  const url = blobUrlCache.get(key);
-  if (url) URL.revokeObjectURL(url);
-  blobUrlCache.delete(key);
-  imageElementCache.delete(key);
-  bakedGifCache.delete(key);
-  readyImages.delete(key);
-  readyGifs.delete(key);
-  // A replaced video keeps decoding and holding its blob until it is told to let go.
-  const video = readyVideos.get(key);
-  if (video) {
-    video.pause();
-    video.removeAttribute("src");
-    video.load();
+/** Lets go of everything decoded for a theme, once it is deleted. */
+export function forgetThemeMedia(themeId: string): void {
+  const prefix = `${themeId}::`;
+  for (const [key, player] of [...readyVideos]) if (key.startsWith(prefix)) releaseVideo(key, player);
+  for (const [key, url] of blobUrlCache) {
+    if (key.startsWith(prefix)) void url.then((address) => URL.revokeObjectURL(address), () => {});
   }
-  videoElementCache.delete(key);
-  readyVideos.delete(key);
-  videoLastSeen.delete(key);
-  // A replaced file keeps the same asset path, so a baked layer would look
-  // unchanged to the fingerprint and keep showing the old picture.
-  forgetBakedLayers();
+  for (const map of [blobUrlCache, imageElementCache, bakedGifCache, readyImages, readyGifs, videoCache]) {
+    for (const key of map.keys()) if (key.startsWith(prefix)) map.delete(key);
+  }
+  forgetThemeBakes(themeId);
   forgetMaskConversions();
 }

@@ -46,8 +46,16 @@ function schedule() {
   if (timer === null && listeners.size === 0) return;
   // Aim at a fixed grid rather than sleeping a period after the work, so the
   // time each tick takes does not slowly push the rate below the target.
-  const due = origin + (ticks * 1000) / rate;
-  const wait = Math.max(0, due - performance.now());
+  const now = performance.now();
+  let due = origin + (ticks * 1000) / rate;
+  if (now - due > 1000 / rate) {
+    // Far behind: the computer slept, or a tick ran long. Start a new grid
+    // here; catching up would fire every missed tick in one burst.
+    origin = now;
+    ticks = 0;
+    due = now;
+  }
+  const wait = Math.max(0, due - now);
   timer = setTimeout(fire, wait);
 }
 

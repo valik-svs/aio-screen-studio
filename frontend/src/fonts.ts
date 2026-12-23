@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { forgetBakedLayers } from "./layerBaking";
 
 /**
  * Fonts every Windows 10 and 11 has, so a theme looks the same on any
@@ -57,6 +58,8 @@ let ready: Promise<void> | null = null;
 
 function publish(next: UserFont[]) {
   fonts = next;
+  // Text drawn until now may have used a fallback for a font that just arrived.
+  forgetBakedLayers();
   for (const listener of listeners) listener(fonts);
 }
 

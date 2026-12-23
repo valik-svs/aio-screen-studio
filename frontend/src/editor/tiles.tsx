@@ -62,6 +62,7 @@ function AnimationPicture({ preset, content }: { preset: AnimationPreset; conten
     ctx.scale(0.5, 0.5);
     drawAnimationLayer(
       ctx,
+      `tile-${preset}`,
       tileLayer(`tile-${preset}`, "animation", 320, 320, {
         ...ANIMATION_PRESET_COLORS[preset],
         ...content,

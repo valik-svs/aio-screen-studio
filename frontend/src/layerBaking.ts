@@ -17,8 +17,8 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { hasDynamicVariables } from "./textVariables";
-import { isPlayable } from "./mediaManager";
-import type { ThemeLayer } from "./themeDocument";
+import { isImageReady, isPlayable } from "./mediaManager";
+import type { ThemeDocument, ThemeLayer } from "./themeDocument";
 
 interface Baked {
   fingerprint: string;
@@ -27,6 +27,15 @@ interface Baked {
 
 /** By theme and layer: a duplicated theme keeps the layer ids of its original. */
 const cache = new Map<string, Baked>();
+
+/**
+ * How each layer looks in the saved theme, and which picture of it is on disk,
+ * by the same key. Only a saved layer is worth a file: while one is dragged or
+ * typed into, every frame is a new picture, and storing those wrote to the disk
+ * thirty times a second and threw away the picture the saved theme needs.
+ */
+const saved = new Map<string, string>();
+const onDisk = new Map<string, string>();
 
 function memoryKey(themeId: string, layer: ThemeLayer): string {
   return `${themeId}/${layer.id}`;
@@ -104,13 +113,35 @@ function cacheKey(layer: ThemeLayer): string {
  */
 async function persist(themeId: string, layer: ThemeLayer, canvas: HTMLCanvasElement): Promise<void> {
   if (!isTauri() || !themeId) return;
+  const id = memoryKey(themeId, layer);
+  const key = cacheKey(layer);
+  if (saved.get(id) !== fingerprint(layer) || onDisk.get(id) === key) return;
+  onDisk.set(id, key);
   try {
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
     if (!blob) return;
     const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
-    await invoke("write_baked_layer", { themeId, layerId: layer.id, key: cacheKey(layer), bytes });
+    // Saved again or deleted while the picture was being compressed.
+    if (onDisk.get(id) !== key) return;
+    await invoke("write_baked_layer", { themeId, layerId: layer.id, key, bytes });
   } catch {
     // Not worth reporting: the picture is still in memory for this run.
+  }
+}
+
+/**
+ * Tells the cache what is stored for a theme: call it with every document that
+ * was read from the disk or written to it. Pictures already drawn for it are
+ * stored now, the rest when they are first drawn.
+ */
+export function rememberSavedTheme(theme: ThemeDocument): void {
+  for (const layer of theme.layers) {
+    if (!isStaticLayer(layer)) continue;
+    const id = memoryKey(theme.id, layer);
+    const print = fingerprint(layer);
+    saved.set(id, print);
+    const entry = cache.get(id);
+    if (entry?.fingerprint === print) void persist(theme.id, layer, entry.canvas);
   }
 }
 
@@ -126,8 +157,10 @@ export async function primeBakedLayers(themeId: string, layers: ThemeLayer[]): P
     layers
       .filter((layer) => layer.visible && isStaticLayer(layer))
       .filter((layer) => {
-        const entry = cache.get(memoryKey(themeId, layer));
-        return !entry || entry.fingerprint !== fingerprint(layer);
+        const id = memoryKey(themeId, layer);
+        const print = fingerprint(layer);
+        // An unsaved layer has no picture on disk to look for.
+        return saved.get(id) === print && cache.get(id)?.fingerprint !== print;
       })
       .map(async (layer) => {
         try {
@@ -144,6 +177,7 @@ export async function primeBakedLayers(themeId: string, layers: ThemeLayer[]): P
           canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
           bitmap.close();
           cache.set(memoryKey(themeId, layer), { fingerprint: fingerprint(layer), canvas });
+          onDisk.set(memoryKey(themeId, layer), cacheKey(layer));
         } catch {
           // No cached copy, or it could not be decoded: it will be drawn once.
         }
@@ -168,6 +202,9 @@ export function takeBakedLayer(layer: ThemeLayer, themeId = ""): HTMLCanvasEleme
 /** Stores a freshly drawn layer, if it is one that can be reused at all. */
 export function bakeLayer(layer: ThemeLayer, source: HTMLCanvasElement, themeId = ""): void {
   if (!isStaticLayer(layer)) return;
+  // Drawn before its file had decoded, the layer is empty. Its fingerprint says
+  // nothing about that, so the empty picture would stay for good.
+  if (layer.type === "media" && layer.content.assetPath && !isImageReady(themeId, String(layer.content.assetPath))) return;
   const canvas = document.createElement("canvas");
   canvas.width = source.width;
   canvas.height = source.height;
@@ -189,9 +226,17 @@ export function bakedLayerIds(): ReadonlySet<string> {
   return lastServed;
 }
 
-/** Drops everything, e.g. when a theme is deleted or its assets are replaced. */
+/** Drops the pictures of one theme, once it is deleted. */
+export function forgetThemeBakes(themeId: string): void {
+  for (const map of [cache, saved, onDisk]) {
+    for (const key of map.keys()) if (key.startsWith(`${themeId}/`)) map.delete(key);
+  }
+}
+
+/** Drops every picture, for when what they were drawn with has changed. */
 export function forgetBakedLayers(): void {
   cache.clear();
+  onDisk.clear();
   lastServed = new Set();
   served = new Set();
 }

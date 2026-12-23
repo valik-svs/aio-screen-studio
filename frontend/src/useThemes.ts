@@ -25,7 +25,8 @@ import {
 } from "./themeDocument";
 import type { LayerPosition } from "./canvasGeometry";
 import { preloadThemeMedia, renderThemeToRgba, renderThemeThumbnail } from "./frameRenderer";
-import { fileExtension, mediaKindForFile } from "./mediaManager";
+import { fileExtension, forgetThemeMedia, mediaKindForFile } from "./mediaManager";
+import { loadThemeFile, saveThemeFile } from "./themeFiles";
 import { t } from "./i18n";
 import { DEFAULT_THEMES, materialise, matchesDefault } from "./defaultThemes";
 
@@ -130,11 +131,11 @@ export function useThemes() {
         const existing = summaries.find((theme) => theme.name === starter.name);
 
         if (existing) {
-          const document = await invoke<ThemeDocument>("load_theme", { id: existing.id });
+          const document = await loadThemeFile(existing.id);
           if (matchesDefault(document, starter)) continue;
 
           if (mode === "replace") {
-            await invoke("save_theme", { document: { ...materialise(starter, existing.id) } });
+            await saveThemeFile(materialise(starter, existing.id));
             continue;
           }
 
@@ -146,11 +147,11 @@ export function useThemes() {
             keptName = `${starter.name}-modified ${counter}`;
           }
           taken.add(keptName);
-          await invoke("save_theme", { document: { ...document, name: keptName } });
+          await saveThemeFile({ ...document, name: keptName });
         }
 
         const created = await invoke<ThemeDocument>("create_empty_theme", { name: starter.name });
-        await invoke("save_theme", { document: materialise(starter, created.id) });
+        await saveThemeFile(materialise(starter, created.id));
         taken.add(starter.name);
       }
 
@@ -179,6 +180,7 @@ export function useThemes() {
     catalogPending.current = true; setCatalogBusy(true); setError(null);
     try {
       await invoke("delete_theme", { id, confirmed: true });
+      forgetThemeMedia(id);
       setThemes(current => current.filter(theme => theme.id !== id));
       try {
         localStorage.removeItem(`aio_thumb_${id}`);
@@ -237,7 +239,7 @@ export function useThemes() {
         for (const summary of listed) {
           if (request !== thumbnailRequest.current) return;
           try {
-            const document = await invoke<ThemeDocument>("load_theme", { id: summary.id });
+            const document = await loadThemeFile(summary.id);
             await preloadThemeMedia(document);
             if (request !== thumbnailRequest.current) return;
             const thumb = renderThemeThumbnail(document);
@@ -287,7 +289,7 @@ export function useThemes() {
       let created = await invoke<ThemeDocument>("create_empty_theme", { name: name?.trim() || null });
       const layers = starterLayers(starter);
       if (layers.length > 0) {
-        created = await invoke<ThemeDocument>("save_theme", { document: { ...created, layers } });
+        created = await saveThemeFile({ ...created, layers });
       }
       setThemes((current) => [
         ...current,
@@ -319,7 +321,7 @@ export function useThemes() {
     setPastDocuments([]);
     setFutureDocuments([]);
     try {
-      const theme = await invoke<ThemeDocument>("load_theme", { id });
+      const theme = await loadThemeFile(id);
       if (request === selectedRequest.current) {
         setSelectedTheme(theme);
         try {
@@ -885,7 +887,7 @@ export function useThemes() {
   async function saveLayerDocument(document: ThemeDocument, request: number, errorMessage: string) {
     setSavingLayer(true);
     try {
-      const saved = await invoke<ThemeDocument>("save_theme", { document });
+      const saved = await saveThemeFile(document);
       if (request === selectedRequest.current) {
         if (selectedTheme) setPastDocuments((past) => [...past, selectedTheme].slice(-50));
         setFutureDocuments([]);
@@ -934,7 +936,7 @@ export function useThemes() {
   async function persistTheme(document: ThemeDocument): Promise<ThemeDocument | null> {
     if (!isTauri()) return null;
     try {
-      const saved = await invoke<ThemeDocument>("save_theme", { document });
+      const saved = await saveThemeFile(document);
       setSelectedTheme(saved);
       setThemes((current) =>
         current.map((theme) =>
@@ -983,7 +985,7 @@ export function useThemes() {
     }
     setApplyingTheme(true);
     try {
-      const theme = await invoke<ThemeDocument>("load_theme", { id });
+      const theme = await loadThemeFile(id);
       return await applyTheme(theme);
     } catch (err) {
       setError(typeof err === "string" ? err : "Could not load theme to apply.");
@@ -1049,7 +1051,7 @@ export function useThemes() {
     setSavingLayer(true);
     setSelectedThemeError(null);
     try {
-      const saved = await invoke<ThemeDocument>("save_theme", { document: previous });
+      const saved = await saveThemeFile(previous);
       if (request === selectedRequest.current) {
         setPastDocuments((past) => past.slice(0, -1));
         setFutureDocuments((future) => [...future, selectedTheme].slice(-50));
@@ -1069,7 +1071,7 @@ export function useThemes() {
     setSavingLayer(true);
     setSelectedThemeError(null);
     try {
-      const saved = await invoke<ThemeDocument>("save_theme", { document: next });
+      const saved = await saveThemeFile(next);
       if (request === selectedRequest.current) {
         setFutureDocuments((future) => future.slice(0, -1));
         setPastDocuments((past) => [...past, selectedTheme].slice(-50));

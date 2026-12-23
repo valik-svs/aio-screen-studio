@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { drawThemeToCanvas, preloadThemeMedia } from "./frameRenderer";
+import { loadThemeFile } from "./themeFiles";
 import { materialUsesTelemetry } from "./materials";
 import { useTelemetry } from "./telemetry";
 import { hasMetricVariables } from "./textVariables";
@@ -21,7 +22,7 @@ function useStoredTheme(id: string, stamp: string | undefined): ThemeDocument | 
   useEffect(() => {
     if (!isTauri()) return;
     let cancelled = false;
-    void invoke<ThemeDocument>("load_theme", { id })
+    void loadThemeFile(id)
       .then(async (loaded) => {
         if (!staysStill(loaded)) await preloadThemeMedia(loaded);
         if (!cancelled) setTheme(loaded);
