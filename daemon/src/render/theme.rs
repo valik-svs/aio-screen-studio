@@ -101,23 +101,28 @@ pub fn noise(seed: f64) -> f64 {
     v - v.floor()
 }
 
-/// Layers whose output the daemon cannot draw yet. A theme with one of these
-/// is left to the app's own renderer.
+/// Layers whose output the daemon cannot draw at all. A theme with one of these
+/// is left to the app's own renderer. A video is not listed: whether this
+/// Windows can read it shows only on opening it (`Renderer::prepare_videos`).
 pub fn unsupported_reason(theme: &ThemeDocument) -> Option<String> {
     for layer in theme.layers.iter().filter(|l| l.visible) {
-        match layer.kind.as_str() {
-            "capture" => return Some("screen capture layer".into()),
-            "media" | "mask" => {
-                let path = layer.content.text("assetPath", "");
-                let kind = layer.content.text(if layer.kind == "media" { "kind" } else { "assetKind" }, "");
-                if kind == "video" || is_video_path(&path) {
-                    return Some("video layer".into());
-                }
-            }
-            _ => {}
+        if layer.kind == "capture" {
+            return Some("screen capture layer".into());
         }
     }
     None
+}
+
+/// The video file a layer plays, as a picture or as a mask.
+pub fn video_asset(layer: &Layer) -> Option<String> {
+    let c = &layer.content;
+    let kind = match layer.kind.as_str() {
+        "media" => c.text("kind", ""),
+        "mask" if c.text("source", "") == "file" => c.text("assetKind", ""),
+        _ => return None,
+    };
+    let path = c.text("assetPath", "");
+    (!path.is_empty() && (kind == "video" || is_video_path(&path))).then_some(path)
 }
 
 pub fn is_video_path(path: &str) -> bool {

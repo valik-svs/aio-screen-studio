@@ -97,17 +97,27 @@ export function scopeCandidates(theme: ThemeDocument, layer: ThemeLayer, side: "
 }
 
 /**
- * Layers the background process cannot draw, so the window has to stay loaded.
- * The same rule as `unsupported_reason` in daemon/src/render/theme.rs.
+ * Layers the background process can never draw, so the window has to stay loaded.
+ * The same rule as `unsupported_reason` in daemon/src/render/theme.rs. A video
+ * is not here: the background process plays it unless Windows cannot read the
+ * file, which shows only when the theme is applied.
  */
 export function layersNeedingWindow(theme: ThemeDocument): ThemeLayer[] {
+  return theme.layers.filter((layer) => layer.visible && layer.type === "capture");
+}
+
+/**
+ * Visible layers that play a video, as a picture or as a mask.
+ * The same rule as `video_asset` in daemon/src/render/theme.rs.
+ */
+export function videoLayers(theme: ThemeDocument): ThemeLayer[] {
   return theme.layers.filter((layer) => {
     if (!layer.visible) return false;
-    if (layer.type === "capture") return true;
-    if (layer.type !== "media" && layer.type !== "mask") return false;
-    const path = String(layer.content.assetPath ?? "");
-    const kind = String((layer.type === "media" ? layer.content.kind : layer.content.assetKind) ?? "");
-    return kind === "video" || /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i.test(path);
+    const { content } = layer;
+    if (layer.type !== "media" && !(layer.type === "mask" && content.source === "file")) return false;
+    const path = String(content.assetPath ?? "");
+    const kind = layer.type === "media" ? content.kind : content.assetKind;
+    return path !== "" && (kind === "video" || /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i.test(path));
   });
 }
 

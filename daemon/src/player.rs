@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 use crate::ipc::DaemonState;
 use crate::render::{theme, AudioInput, History, Inputs, Renderer};
 
+/// How long the first frames of a theme's videos may take. The app gives up on
+/// an answer after three seconds, and would then draw over the daemon.
+const VIDEO_WAIT: Duration = Duration::from_millis(2000);
+
 pub struct Player {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -26,6 +30,7 @@ impl Player {
         if let Some(reason) = theme::unsupported_reason(renderer.theme()) {
             return Err(format!("unsupported: {reason}"));
         }
+        renderer.prepare_videos(Instant::now() + VIDEO_WAIT).map_err(|e| format!("unsupported: {e}"))?;
         let theme_id = renderer.theme().id.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();

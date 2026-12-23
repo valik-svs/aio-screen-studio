@@ -7,7 +7,7 @@ use tiny_skia::{Color, LineCap, Path, PathBuilder, Pixmap, PixmapPaint, Premulti
 use super::canvas::{arc, blur, circle, color_or, parse_color, polyline, premultiply, unpremultiply, Surface};
 use super::media::{Channel, MediaCache};
 use super::text::{Align, Baseline, FontSpec, Fonts};
-use super::theme::{fit_rect, noise, Content, Layer};
+use super::theme::{video_asset, fit_rect, noise, Content, Layer};
 use super::Inputs;
 use crate::telemetry::TelemetrySnapshot;
 
@@ -507,7 +507,7 @@ fn rounded_rect(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path> {
 
 // ---------------------------------------------------------------- media
 
-pub fn draw_media(s: &mut Surface, media: &mut MediaCache, layer: &Layer, timestamp: f32) {
+pub fn draw_media(s: &mut Surface, media: &mut MediaCache, layer: &Layer, timestamp: f64) {
     let c = &layer.content;
     let asset = c.text("assetPath", "");
     if asset.is_empty() {
@@ -516,23 +516,31 @@ pub fn draw_media(s: &mut Surface, media: &mut MediaCache, layer: &Layer, timest
     let speed = c.num("speed", 1.0);
     let looping = c.not_false("loop");
     let (width, height) = (layer.transform.width, layer.transform.height);
+    if video_asset(layer).is_some() {
+        let Some(track) = media.track(&layer.id) else { return };
+        let (sw, sh) = track.size();
+        let index = track.frame_at(timestamp, speed, looping);
+        let (tx, ty, tw, th) = fit_rect(sw, sh, width, height, &layer.transform.fit);
+        s.draw_scaled(track.frame(index), tx, ty, tw, th, 1.0, true);
+        draw_effects(s, c, timestamp as f32);
+        return;
+    }
     let Some((sw, sh)) = media.get(&asset).size() else { return };
-    let index = media.get(&asset).frame_at(timestamp, speed, looping);
+    let index = media.get(&asset).frame_at(timestamp as f32, speed, looping);
     let (tx, ty, tw, th) = fit_rect(sw as f32, sh as f32, width, height, &layer.transform.fit);
     // Resized to the pixels it covers on the layer's own pixmap.
     let k = s.base.sx;
     let (pw, ph) = ((tw * k).round().max(1.0) as u32, (th * k).round().max(1.0) as u32);
     let Some(frame) = media.sized(&asset, index, pw, ph, Channel::Colour) else { return };
 
+    s.draw_scaled(frame, tx, ty, tw, th, 1.0, true);
+    draw_effects(s, c, timestamp as f32);
+}
+
+/// Effects read back and displace drawn pixels, so they work on the layer's pixmap.
+fn draw_effects(s: &mut Surface, c: &serde_json::Map<String, serde_json::Value>, timestamp: f32) {
     let glitch = effect(c, "glitch");
     let filter = color_filter(c);
-    if glitch.is_none() && filter.is_none() {
-        s.draw_scaled(frame, tx, ty, tw, th, 1.0, true);
-        return;
-    }
-    // Effects read back and displace drawn pixels, so they work on the layer's pixmap.
-    let frame = frame.clone();
-    s.draw_scaled(&frame, tx, ty, tw, th, 1.0, true);
     if let Some(amount) = glitch {
         apply_glitch(s.pm, amount, timestamp);
     }

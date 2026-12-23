@@ -3,7 +3,7 @@
 import { Cpu, Monitor, Trash2 } from "lucide-react";
 import type { ThemeDocument, ThemeLayer } from "../themeDocument";
 import { t } from "../i18n";
-import { layerTypeIcon, layersNeedingWindow, unfinishedReason } from "./layerTypes";
+import { layerTypeIcon, layersNeedingWindow, unfinishedReason, videoLayers } from "./layerTypes";
 
 interface Props {
   document: ThemeDocument;
@@ -57,12 +57,17 @@ export function ThemePanel({ document: theme, selectedIds, onSelect, onRemove }:
             <p>
               {t(
                 needsWindow
-                  ? "Video and screen capture need it: closed to the tray, the window stays in memory. Without these layers it is unloaded."
+                  ? "Screen capture needs it: closed to the tray, the window stays in memory. Without this layer it is unloaded."
                   : "The window can be closed: it is unloaded from memory and the screen keeps going.",
               )}
             </p>
           </div>
         </div>
+        {!needsWindow && videoLayers(theme).length > 0 && (
+          <p className="hint">
+            {t("If Windows has no decoder for a video, the app window draws the theme and stays in memory.")}
+          </p>
+        )}
         {needsWindow && <div className="theme-rows">{holding.map((layer) => row(layer))}</div>}
         {unfinished.length > 0 && (
           <>

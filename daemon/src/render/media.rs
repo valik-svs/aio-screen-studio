@@ -1,4 +1,4 @@
-//! Images and GIFs from a theme's own folder.
+//! Images, GIFs and videos from a theme's own folder.
 //!
 //! A file is decoded once. What is drawn is a copy already resized to the size
 //! it lands at on the panel, made once per size with a proper filter: scaling
@@ -7,11 +7,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
 
 use image::{imageops::FilterType, AnimationDecoder, RgbaImage};
 use tiny_skia::Pixmap;
 
 use super::canvas::pixmap_from_rgba;
+use super::video::{self, Copy, Target, Track};
 
 pub enum Media {
     Still(RgbaImage),
@@ -72,11 +75,14 @@ pub struct MediaCache {
     root: PathBuf,
     decoded: HashMap<String, Media>,
     sized: HashMap<(String, usize, u32, u32, Channel), Pixmap>,
+    /// Prepared videos, shared by layers of the same size, and who plays them.
+    copies: Vec<(String, Target, Arc<Copy>)>,
+    tracks: HashMap<String, Track>,
 }
 
 impl MediaCache {
     pub fn new(theme_dir: &Path) -> Self {
-        Self { root: theme_dir.to_path_buf(), decoded: HashMap::new(), sized: HashMap::new() }
+        Self { root: theme_dir.to_path_buf(), decoded: HashMap::new(), sized: HashMap::new(), copies: Vec::new(), tracks: HashMap::new() }
     }
 
     pub fn get(&mut self, asset: &str) -> &Media {
@@ -87,12 +93,49 @@ impl MediaCache {
         &self.decoded[asset]
     }
 
+    /// The app validates asset paths as relative and inside the theme; refuse anything else.
+    fn path(&self, asset: &str) -> Option<PathBuf> {
+        let ok = !asset.is_empty() && !asset.contains("..") && !Path::new(asset).is_absolute();
+        ok.then(|| self.root.join(asset))
+    }
+
+    /// Makes `asset` ready to play in the layer `id`.
+    pub fn prepare_video(
+        &mut self,
+        id: &str,
+        asset: &str,
+        target: Target,
+        channel: Channel,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        let held = self.copies.iter().find(|(a, t, _)| a == asset && *t == target).map(|c| c.2.clone());
+        let copy = match held {
+            Some(copy) => copy,
+            None => {
+                let file = self.path(asset).ok_or("bad asset path")?;
+                // Themes live in <data>/themes/<id>; the copies in <data>/video-cache.
+                let data = self.root.parent().and_then(Path::parent).unwrap_or(&self.root);
+                let copy = Copy::prepare(&file, &data.join("video-cache"), &target, deadline, video::open_file)?;
+                self.copies.push((asset.to_string(), target, copy.clone()));
+                copy
+            }
+        };
+        self.tracks.insert(id.to_string(), Track::new(copy, channel)?);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn insert_track(&mut self, id: &str, track: Track) {
+        self.tracks.insert(id.to_string(), track);
+    }
+
+    /// The video of layer `id`, once `prepare_video` has made it ready.
+    pub fn track(&mut self, id: &str) -> Option<&mut Track> {
+        self.tracks.get_mut(id)
+    }
+
     fn load(&self, asset: &str) -> Media {
-        // The app validates asset paths as relative and inside the theme; refuse anything else.
-        if asset.is_empty() || asset.contains("..") || Path::new(asset).is_absolute() {
-            return Media::Missing;
-        }
-        let path = self.root.join(asset);
+        let Some(path) = self.path(asset) else { return Media::Missing };
         let Ok(bytes) = std::fs::read(&path) else { return Media::Missing };
         if asset.to_ascii_lowercase().ends_with(".gif") {
             if let Ok(decoder) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&bytes)) {

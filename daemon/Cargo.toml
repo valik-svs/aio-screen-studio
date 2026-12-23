@@ -26,10 +26,15 @@ windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
 ] }
+
+# Several tests time a frame, which says nothing about unoptimised code.
+[profile.test]
+opt-level = 2
 
 [profile.release]
 opt-level = "s"

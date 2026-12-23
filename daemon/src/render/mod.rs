@@ -12,6 +12,9 @@ pub use layers::Language;
 mod media;
 mod text;
 pub mod theme;
+mod video;
+#[cfg(windows)]
+mod video_mf;
 
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::PI;
@@ -134,6 +137,27 @@ impl Renderer {
 
     pub fn theme(&self) -> &ThemeDocument {
         &self.theme
+    }
+
+    /// Gets every video of the theme ready to play. Fails when one of them
+    /// cannot be read here: a format this Windows has no decoder for, or no
+    /// Media Foundation at all. The app then draws the theme.
+    pub fn prepare_videos(&mut self, deadline: Instant) -> Result<(), String> {
+        for layer in self.theme.layers.iter().filter(|l| l.visible) {
+            let Some(asset) = theme::video_asset(layer) else { continue };
+            let t = &layer.transform;
+            if t.width <= 0.0 || t.height <= 0.0 {
+                continue;
+            }
+            let target = video::Target { width: t.width, height: t.height, fit: t.fit.clone() };
+            // A video has no alpha of its own, so as a mask only brightness can cut.
+            let alpha = layer.kind == "media" || layer.content.text("channel", "luminance") == "alpha";
+            let channel = if alpha { Channel::Colour } else { Channel::Luminance };
+            self.media
+                .prepare_video(&layer.id, &asset, target, channel, deadline)
+                .map_err(|e| format!("video {asset}: {e}"))?;
+        }
+        Ok(())
     }
 
     pub fn uses_audio(&self) -> bool {
@@ -274,8 +298,12 @@ impl Renderer {
                 if has("glitch") {
                     return None;
                 }
-                let asset = c.text("assetPath", "");
-                let frame = self.media.get(&asset).frame_at(ms as f32, c.num("speed", 1.0), c.not_false("loop"));
+                let (speed, looping) = (c.num("speed", 1.0), c.not_false("loop"));
+                let frame = if theme::video_asset(layer).is_some() {
+                    self.media.track(&layer.id)?.frame_at(ms, speed, looping)
+                } else {
+                    self.media.get(&c.text("assetPath", "")).frame_at(ms as f32, speed, looping)
+                };
                 Some(format!("{own}|{frame}"))
             }
             _ => None,
@@ -302,7 +330,7 @@ impl Renderer {
             let mut s = Surface { pm, base, w: t.width, h: t.height };
             match layer.kind.as_str() {
                 "text" => layers::draw_text(&mut s, &mut self.fonts, layer, inputs, self.language),
-                "media" => layers::draw_media(&mut s, &mut self.media, layer, ms as f32),
+                "media" => layers::draw_media(&mut s, &mut self.media, layer, ms),
                 "metrics" => layers::draw_metrics(&mut s, &mut self.fonts, layer, inputs),
                 "animation" => {
                     let state = self.anims.entry(layer.id.clone()).or_default();
@@ -354,10 +382,15 @@ impl Renderer {
 
         let t = &layer.transform;
         let (w, h) = (t.width, t.height);
+        let is_video = theme::video_asset(layer).is_some();
         let frame_index = if source == "file" {
             let speed = c.num("speed", 1.0);
             let looping = c.not_false("loop");
-            self.media.get(&asset).frame_at(ms as f32, speed, looping)
+            if is_video {
+                self.media.track(&layer.id).map_or(0, |track| track.frame_at(ms, speed, looping))
+            } else {
+                self.media.get(&asset).frame_at(ms as f32, speed, looping)
+            }
         } else {
             0
         };
@@ -375,7 +408,13 @@ impl Renderer {
         let mut shape = Pixmap::new(SIZE, SIZE).unwrap();
         {
             let mut s = Surface { pm: &mut shape, base, w, h };
-            if source == "file" {
+            if is_video {
+                if let Some(track) = self.media.track(&layer.id) {
+                    let (sw, sh) = track.size();
+                    let (tx, ty, tw, th) = fit_rect(sw, sh, w, h, &t.fit);
+                    s.draw_scaled(track.frame(frame_index), tx, ty, tw, th, 1.0, true);
+                }
+            } else if source == "file" {
                 let channel = if c.text("channel", "luminance") == "alpha" { Channel::Colour } else { Channel::Luminance };
                 if let Some((sw, sh)) = self.media.get(&asset).size() {
                     let frame = frame_index;
@@ -703,5 +742,110 @@ mod file_render {
         let inputs = Inputs { telemetry: Some(&snap), history: &history, audio: AudioInput { level: 1.0, ..Default::default() } };
         let rgba = r.render(0.0, &inputs).to_vec();
         image::save_buffer(out, &rgba, SIZE, SIZE, image::ColorType::Rgba8).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod video_layers {
+    use super::video::tests::{folder, whole_panel, Fake};
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+
+    fn renderer(dir: &Path, layers: serde_json::Value) -> Renderer {
+        let theme = serde_json::from_value(json!({ "id": "test", "layers": layers })).unwrap();
+        Renderer::new(theme, dir, 0)
+    }
+
+    fn layer(id: &str, kind: &str, x: f32, w: f32, content: serde_json::Value) -> serde_json::Value {
+        json!({ "id": id, "type": kind, "transform": { "x": x, "y": 0, "width": w, "height": 320, "fit": "cover" }, "content": content })
+    }
+
+    /// Gives layer `id` a made-up video instead of a file.
+    fn play(r: &mut Renderer, dir: &Path, id: &str, target: video::Target, channel: Channel, source: Fake) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let copy = video::Copy::prepare(&dir.join("clip.mp4"), dir, &target, deadline, |_| Ok(Box::new(source))).unwrap();
+        r.media.insert_track(id, video::Track::new(copy, channel).unwrap());
+    }
+
+    fn at(rgba: &[u8], x: usize, y: usize) -> [u8; 3] {
+        let o = (y * SIZE as usize + x) * 4;
+        [rgba[o], rgba[o + 1], rgba[o + 2]]
+    }
+
+    #[test]
+    fn a_video_draws_and_cuts() {
+        let (dir, _) = folder("draws");
+        let history = History::new();
+        let inputs = Inputs { telemetry: None, history: &history, audio: AudioInput::default() };
+        let clip = json!({ "assetPath": "clip.mp4", "kind": "video" });
+
+        let mut r = renderer(&dir, json!([layer("v", "media", 0.0, 320.0, clip)]));
+        play(&mut r, &dir, "v", whole_panel(), Channel::Colour, Fake::new(320, 320, 10, 30.0));
+        let first = r.render(0.0, &inputs).to_vec();
+        let [red, green, _] = at(&first, 40, 160);
+        assert!(red > green + 60, "left half red");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(at(r.render(300.0, &inputs), 280, 160)[1] > at(&first, 280, 160)[1] + 10, "it moves");
+
+        // As a mask the same grey lets a layer through in part, and brighter
+        // frames let through more.
+        let text = layer("t", "metrics", 0.0, 320.0, json!({ "metric": "cpu_usage", "style": "bar", "thickness": 200 }));
+        let mask = layer("m", "mask", 0.0, 320.0, json!({ "source": "file", "assetPath": "clip.mp4", "assetKind": "video", "softness": 0 }));
+        let mut plain = renderer(&dir, json!([text]));
+        let mut cut = renderer(&dir, json!([text, mask]));
+        play(&mut cut, &dir, "m", whole_panel(), Channel::Luminance, Fake::new(320, 320, 10, 30.0));
+        std::thread::sleep(Duration::from_millis(500));
+        let sum = |rgba: &[u8]| rgba.chunks_exact(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>();
+        let whole = sum(plain.render(0.0, &inputs));
+        let dark = sum(cut.render(0.0, &inputs));
+        let bright = sum(cut.render(300.0, &inputs));
+        assert!(dark > 0 && dark < bright && bright < whole, "{dark} < {bright} < {whole}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A theme is refused with a reason the app can log, and only for a video
+    /// that would be drawn.
+    #[test]
+    fn a_theme_with_an_unreadable_video_is_refused() {
+        let (dir, _) = folder("theme");
+        let theme = dir.join("data/themes/one");
+        std::fs::create_dir_all(&theme).unwrap();
+        std::fs::write(theme.join("clip.mp4"), b"not a video").unwrap();
+        let clip = |visible: bool| {
+            let mut l = layer("v", "media", 0.0, 320.0, json!({ "assetPath": "clip.mp4", "kind": "video" }));
+            l["visible"] = json!(visible);
+            json!([l])
+        };
+        let deadline = || Instant::now() + Duration::from_secs(20);
+        let error = renderer(&theme, clip(true)).prepare_videos(deadline()).unwrap_err();
+        assert!(error.starts_with("video clip.mp4: "), "{error}");
+        assert!(renderer(&theme, clip(false)).prepare_videos(deadline()).is_ok());
+        let shape = json!([layer("m", "mask", 0.0, 320.0, json!({ "source": "shape", "assetPath": "clip.mp4" }))]);
+        assert!(renderer(&theme, shape).prepare_videos(deadline()).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The point of the copy: a video costs a frame little more than a picture.
+    #[test]
+    fn video_frames_are_fast() {
+        let (dir, _) = folder("fast");
+        let history = History::new();
+        let inputs = Inputs { telemetry: None, history: &history, audio: AudioInput::default() };
+        let clip = json!({ "assetPath": "clip.mp4", "kind": "video" });
+        let mut r = renderer(&dir, json!([layer("v", "media", 0.0, 320.0, clip)]));
+        play(&mut r, &dir, "v", whole_panel(), Channel::Colour, Fake::new(640, 360, 90, 30.0));
+        std::thread::sleep(Duration::from_millis(1500));
+        let mut times: Vec<f64> = (0..180)
+            .map(|f| {
+                let began = Instant::now();
+                r.render(f as f64 * 1000.0 / 30.0, &inputs);
+                began.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!("video layer: median {:.2} ms, worst {:.2} ms", times[90], times[179]);
+        assert!(times[90] < 33.0, "{:.1} ms a frame", times[90]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

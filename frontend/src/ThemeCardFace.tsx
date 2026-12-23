@@ -5,9 +5,14 @@ import { materialUsesTelemetry } from "./materials";
 import { useTelemetry } from "./telemetry";
 import { hasMetricVariables } from "./textVariables";
 import { usePaintTurn } from "./paintTurns";
-import { layersNeedingWindow } from "./editor/layerTypes";
+import { layersNeedingWindow, videoLayers } from "./editor/layerTypes";
 import { t } from "./i18n";
 import type { ThemeDocument } from "./themeDocument";
+
+/** Too heavy or too private to play on a card: see `ThemeCardFace`. */
+function staysStill(theme: ThemeDocument): boolean {
+  return layersNeedingWindow(theme).length > 0 || videoLayers(theme).length > 0;
+}
 
 /** Loads what a card shows of its theme, again whenever the theme is saved. */
 function useStoredTheme(id: string, stamp: string | undefined): ThemeDocument | null {
@@ -18,7 +23,7 @@ function useStoredTheme(id: string, stamp: string | undefined): ThemeDocument | 
     let cancelled = false;
     void invoke<ThemeDocument>("load_theme", { id })
       .then(async (loaded) => {
-        if (layersNeedingWindow(loaded).length === 0) await preloadThemeMedia(loaded);
+        if (!staysStill(loaded)) await preloadThemeMedia(loaded);
         if (!cancelled) setTheme(loaded);
       })
       .catch(() => {
@@ -46,7 +51,7 @@ export function ThemeCardFace({ id, name, thumbnail }: { id: string; name: strin
     <>
       <div className="theme-preview" aria-hidden="true">
         {thumbnail ? <img src={thumbnail} alt="" className="theme-card-thumb" /> : <span />}
-        {theme && !needsWindow && <LivePicture theme={theme} />}
+        {theme && !staysStill(theme) && <LivePicture theme={theme} />}
       </div>
       <h2>{name}</h2>
       {/* A space holds the line, so cards do not grow when their themes load. */}
