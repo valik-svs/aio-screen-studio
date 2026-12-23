@@ -13,10 +13,21 @@ import {
   nextMetricsLayerNumber,
   nextTextLayerNumber,
   type LayerType,
+  type ThemeAsset,
   type ThemeDocument,
   type ThemeLayer,
 } from "../themeDocument";
 import { forgetLayerClock } from "../playbackClock";
+import { t } from "../i18n";
+import { layerTypeLabel } from "./layerTypes";
+import { fitToText } from "./textFit";
+
+/** What a new layer starts with, on top of the defaults of its type. */
+export interface LayerSeed {
+  name?: string;
+  content?: Record<string, unknown>;
+  transform?: Partial<ThemeLayer["transform"]>;
+}
 
 /**
  * The document being edited, kept in memory.
@@ -36,8 +47,8 @@ export interface ThemeDraft {
   patchLayer: (layerId: string, patch: Partial<ThemeLayer>) => void;
   patchTransform: (layerId: string, patch: Partial<ThemeLayer["transform"]>) => void;
   patchContent: (layerId: string, patch: Record<string, unknown>) => void;
-  addLayer: (type?: LayerType) => string | null;
-  changeLayerType: (layerId: string, type: LayerType) => void;
+  /** Adds a layer, with the file it was made from if there is one. */
+  addLayer: (type: LayerType, seed?: LayerSeed, asset?: ThemeAsset) => string | null;
   duplicateLayer: (layerId: string) => string | null;
   removeLayer: (layerId: string) => void;
   moveLayer: (layerId: string, direction: -1 | 1) => void;
@@ -99,6 +110,50 @@ function newLayer(type: LayerType, layers: ThemeLayer[]): ThemeLayer {
     ? { ...template.transform, x: 20, y: 120, width: 280, height: 80 }
     : template.transform;
   return { ...template, transform: placeInFreeSpace(transform, layers), content: defaultContentFor(type) };
+}
+
+/** "Clock", then "Clock 2": a copy of "Clock 2" becomes "Clock 3", not "Clock 2 2". */
+export function uniqueLayerName(wanted: string, layers: ThemeLayer[]): string {
+  const names = new Set(layers.map((layer) => layer.name));
+  if (!names.has(wanted)) return wanted;
+  const base = wanted.replace(/ \d+$/, "");
+  let number = 2;
+  while (names.has(`${base} ${number}`)) number += 1;
+  return `${base} ${number}`;
+}
+
+/**
+ * The document with one more layer, and that layer. The palette draws its
+ * try-outs through this too, so what was seen is what a click adds.
+ */
+export function withNewLayer(
+  theme: ThemeDocument,
+  type: LayerType,
+  seed?: LayerSeed,
+  asset?: ThemeAsset
+): { document: ThemeDocument; layer: ThemeLayer } {
+  let layer = newLayer(type, theme.layers);
+  layer.name = uniqueLayerName(seed?.name || t(layerTypeLabel(type)), theme.layers);
+  layer.content = { ...layer.content, ...seed?.content };
+  layer.transform = { ...layer.transform, ...seed?.transform };
+  if (type === "text") layer = fitToText({ ...layer, content: { ...layer.content, autoSize: true } });
+  if (type === "text" || seed?.transform) layer.transform = placeInFreeSpace(layer.transform, theme.layers);
+
+  // A full-screen picture or animation is a background: it goes above the
+  // backgrounds already there, and under everything else instead of hiding it.
+  const covers = (item: ThemeLayer) => (item.type === "media" || item.type === "animation") && isBackdrop(item.transform);
+  let at = theme.layers.length;
+  if (covers(layer)) {
+    at = theme.layers.reduce((after, item, index) => (item.visible && covers(item) ? index + 1 : after), 0);
+  }
+  return {
+    document: {
+      ...theme,
+      assets: asset ? [...theme.assets, asset] : theme.assets,
+      layers: [...theme.layers.slice(0, at), layer, ...theme.layers.slice(at)],
+    },
+    layer,
+  };
 }
 
 type Rect = Pick<ThemeLayer["transform"], "x" | "y" | "width" | "height">;
@@ -259,7 +314,16 @@ export function useThemeDraft(
     (layerId: string, patch: Partial<ThemeLayer["transform"]>) => {
       withLayers((layers) =>
         layers.map((layer) =>
-          layer.id === layerId ? { ...layer, transform: { ...layer.transform, ...patch } } : layer
+          layer.id !== layerId
+            ? layer
+            : {
+                ...layer,
+                transform: { ...layer.transform, ...patch },
+                // A size set by hand is the person's own: the box stops following the text.
+                content: layer.content.autoSize === true && (patch.width !== undefined || patch.height !== undefined)
+                  ? { ...layer.content, autoSize: false }
+                  : layer.content,
+              }
         )
       );
     },
@@ -269,38 +333,25 @@ export function useThemeDraft(
   const patchContent = useCallback(
     (layerId: string, patch: Record<string, unknown>) => {
       withLayers((layers) =>
-        layers.map((layer) =>
-          layer.id === layerId ? { ...layer, content: { ...layer.content, ...patch } } : layer
-        )
+        layers.map((layer) => {
+          if (layer.id !== layerId) return layer;
+          const next = { ...layer, content: { ...layer.content, ...patch } };
+          return next.type === "text" && next.content.autoSize === true ? fitToText(next) : next;
+        })
       );
     },
     [withLayers]
   );
 
   const addLayer = useCallback(
-    (type?: LayerType): string | null => {
-      if (!document) return null;
-      const layer = newLayer(type ?? "text", document.layers);
-      // A full-screen picture or animation is a background: it goes under what
-      // is already there instead of hiding it.
-      const underneath = (layer.type === "media" || layer.type === "animation") && isBackdrop(layer.transform);
-      withLayers((layers) => (underneath ? [layer, ...layers] : [...layers, layer]));
+    (type: LayerType, seed?: LayerSeed, asset?: ThemeAsset): string | null => {
+      const current = documentRef.current;
+      if (!current) return null;
+      const { document: next, layer } = withNewLayer(current, type, seed, asset);
+      commit(next);
       return layer.id;
     },
-    [document, withLayers]
-  );
-
-  const changeLayerType = useCallback(
-    (layerId: string, type: LayerType) => {
-      withLayers((layers) =>
-        layers.map((layer) =>
-          layer.id === layerId
-            ? { ...layer, type, transform: newLayer(type, layers).transform, content: defaultContentFor(type) }
-            : layer
-        )
-      );
-    },
-    [withLayers]
+    [commit]
   );
 
   const duplicateLayer = useCallback(
@@ -311,7 +362,7 @@ export function useThemeDraft(
       const copy: ThemeLayer = {
         ...source,
         id: crypto.randomUUID(),
-        name: `${source.name} copy`,
+        name: uniqueLayerName(source.name, document.layers),
         transform: { ...source.transform },
         content: { ...source.content },
       };
@@ -448,7 +499,6 @@ export function useThemeDraft(
     patchTransform,
     patchContent,
     addLayer,
-    changeLayerType,
     duplicateLayer,
     removeLayer,
     moveLayer,

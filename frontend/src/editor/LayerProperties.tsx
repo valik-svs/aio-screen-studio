@@ -1,8 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  Activity,
   AlignCenter,
   AlignLeft,
   AlignRight,
@@ -14,13 +13,10 @@ import {
   ArrowUp,
   ArrowUpLeft,
   ArrowUpRight,
-  ChartLine,
-  CircleGauge,
   Link2,
   LocateFixed,
   Pause,
   Play,
-  RectangleHorizontal,
   Repeat,
   RotateCcw,
   RotateCw,
@@ -31,7 +27,6 @@ import {
   LCD_CANVAS_SIZE,
   readAnimationConfig,
   ANIMATION_PRESET_COLORS,
-  type AnimationPreset,
   readCaptureConfig,
   readColorFilter,
   readCorrectionConfig,
@@ -42,8 +37,11 @@ import {
   type ThemeDocument,
   type ThemeLayer,
 } from "../themeDocument";
-import { METRIC_DEFINITIONS, metricDefinition } from "../telemetry";
-import { AVAILABLE_TEXT_VARIABLES } from "../textVariables";
+import { METRIC_DEFINITIONS, metricDefinition, useTelemetry } from "../telemetry";
+import { AVAILABLE_TEXT_VARIABLES, resolveDynamicText } from "../textVariables";
+import { bounds } from "../canvasGeometry";
+import { hasSource as layerHasSource, layerTargets, layerTypeIcon, scopeCandidates } from "./layerTypes";
+import { AnimationTiles, MetricTiles, ShapeTiles } from "./tiles";
 import { readTextEffects } from "../textEffects";
 import { STANDARD_FONTS, fontLabel, useInstalledFonts, useUserFonts, userFontValue, type UserFont } from "../fonts";
 import { isPlayable, SUPPORTED_MEDIA_ACCEPT } from "../mediaManager";
@@ -108,16 +106,16 @@ const SCOPES: { value: LayerScope; label: string }[] = [
   { value: "above-one", label: "One layer above" },
 ];
 
-const TEXT_VARIABLE_GROUPS = [
+const TEXT_VARIABLE_GROUPS: { label: string; sensor?: boolean; variables: typeof AVAILABLE_TEXT_VARIABLES }[] = [
   { label: "Time", variables: AVAILABLE_TEXT_VARIABLES.slice(0, 3) },
   { label: "Date", variables: AVAILABLE_TEXT_VARIABLES.slice(3, 8) },
-  { label: "CPU", variables: AVAILABLE_TEXT_VARIABLES.slice(8, 11) },
-  { label: "GPU", variables: AVAILABLE_TEXT_VARIABLES.slice(11) },
+  { label: "CPU", sensor: true, variables: AVAILABLE_TEXT_VARIABLES.slice(8, 11) },
+  { label: "GPU", sensor: true, variables: AVAILABLE_TEXT_VARIABLES.slice(11) },
 ];
 
 type AnimationExtra = "color2" | "colorMode" | "trail" | "wind" | "detail";
 
-const ANIMATION_CONTROLS: Record<AnimationPreset, { density: string; scale: string; hint: string; extras?: AnimationExtra[] }> = {
+const ANIMATION_CONTROLS: Record<keyof typeof ANIMATION_PRESET_COLORS, { density: string; scale: string; hint: string; extras?: AnimationExtra[] }> = {
   matrix: { density: "Columns", scale: "Glyph size", hint: "Falling glyphs with a luminous trail." },
   starfield: { density: "Stars", scale: "Star size", hint: "Stars travel from the centre toward the edges." },
   waves: { density: "Wave lines", scale: "Wave height", hint: "Fine lines drift across the display." },
@@ -230,55 +228,82 @@ function themeColors(theme: ThemeDocument): string[] {
   return colors;
 }
 
-/** The scope switch shared by masks and corrections. */
+/** Where a turned layer's visible edges meet the screen's, or its middle the screen's middle. */
+function alignedPosition(layer: ThemeLayer, column: 0 | 1 | 2, row: 0 | 1 | 2): { x: number; y: number } {
+  const box = bounds(layer);
+  const place = (from: number, to: number, side: 0 | 1 | 2) =>
+    side === 0 ? -from : side === 2 ? LCD_CANVAS_SIZE - to : (LCD_CANVAS_SIZE - from - to) / 2;
+  return {
+    x: Math.round(layer.transform.x + place(box.left, box.right, column)),
+    y: Math.round(layer.transform.y + place(box.top, box.bottom, row)),
+  };
+}
+
+/**
+ * What a mask or a correction acts on: which side, all or one, and the layers
+ * themselves, lit when they are affected. Clicking a layer narrows it to that one.
+ */
 function ScopeFields({
   document: theme,
   layer,
   scope,
-  targetId,
   onPatchContent,
 }: {
   document: ThemeDocument;
   layer: ThemeLayer;
   scope: LayerScope;
-  targetId: string;
   onPatchContent: (patch: Record<string, unknown>) => void;
 }) {
-  const index = theme.layers.findIndex((item) => item.id === layer.id);
-  const drawn = (candidates: ThemeLayer[]) =>
-    candidates.filter((item) => item.type !== "mask" && item.type !== "correction");
-  const options = scope.startsWith("below")
-    ? drawn(theme.layers.slice(0, Math.max(0, index))).reverse()
-    : drawn(theme.layers.slice(index + 1));
+  const sideOf = (value: LayerScope) => (value.startsWith("below") ? "below" : "above");
+  // Listed as in the layer list, top one first.
+  const nearby = scopeCandidates(theme, layer, sideOf(scope)).reverse();
+  const affected = new Set(layerTargets(theme, layer).map((target) => target.id));
 
   return (
     <>
-      <label className="field">
-        <span>{t("Scope")}</span>
-        <select value={scope} onChange={(event) => onPatchContent({ scope: event.currentTarget.value })}>
-          {SCOPES.map((option) => (
-            <option key={option.value} value={option.value}>
-              {t(option.label)}
-            </option>
-          ))}
-        </select>
-      </label>
-      {(scope === "below-one" || scope === "above-one") &&
-        (options.length > 0 ? (
-          <label className="field">
-            <span>{t("Target layer")}</span>
-            <select value={targetId} onChange={(event) => onPatchContent({ targetId: event.currentTarget.value })}>
-              <option value="">{t("Choose a layer…")}</option>
-              {options.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : (
-          <p className="hint">{t("No layer on that side yet.")}</p>
+      <div className="scope-grid" role="radiogroup" aria-label={t("Scope")}>
+        {SCOPES.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={scope === option.value}
+            onClick={() => {
+              if (scope === option.value) return;
+              const side = scopeCandidates(theme, layer, sideOf(option.value));
+              // "One" starts at the neighbour, so it never points at nothing.
+              const nearest = sideOf(option.value) === "below" ? side[side.length - 1] : side[0];
+              onPatchContent({
+                scope: option.value,
+                ...(option.value.endsWith("one") ? { targetId: nearest?.id ?? "" } : {}),
+              });
+            }}
+          >
+            {t(option.label)}
+          </button>
         ))}
+      </div>
+      {nearby.length === 0 ? (
+        <p className="warning">{t("No layer on that side yet.")}</p>
+      ) : (
+        <div className="scope-targets">
+          {nearby.map((target) => {
+            const Icon = layerTypeIcon(target.type);
+            return (
+              <button
+                key={target.id}
+                type="button"
+                data-kind={target.type}
+                aria-pressed={affected.has(target.id)}
+                title={t("Act on this layer alone")}
+                onClick={() => onPatchContent({ scope: `${sideOf(scope)}-one`, targetId: target.id })}
+              >
+                <Icon size={13} aria-hidden="true" /> <span>{target.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </>
   );
 }
@@ -294,6 +319,23 @@ export function LayerProperties({
   onManageFonts,
 }: Props) {
   const userFonts = useUserFonts();
+  const TypeIcon = layerTypeIcon(layer.type);
+  // The variable chips and the indicator tiles show live readings.
+  useTelemetry(layer.type === "text" || layer.type === "metrics");
+
+  const textField = useRef<HTMLTextAreaElement>(null);
+  /** Puts a variable where the cursor is, or in place of the selected text. */
+  function insertVariable(variable: string) {
+    const text = String(layer.content.text ?? "");
+    const field = textField.current;
+    const from = field?.selectionStart ?? text.length;
+    const to = field?.selectionEnd ?? from;
+    onPatchContent({ text: text.slice(0, from) + variable + text.slice(to) });
+    requestAnimationFrame(() => {
+      field?.focus();
+      field?.setSelectionRange(from + variable.length, from + variable.length);
+    });
+  }
   const [captureWindows, setCaptureWindows] = useState<CaptureWindow[]>([]);
   const [pickerSnapshot, setPickerSnapshot] = useState<{ bounds: Region; payload: ArrayBuffer } | null>(null);
   const [pickerBusy, setPickerBusy] = useState(false);
@@ -314,14 +356,21 @@ export function LayerProperties({
   const [playing, setPlaying] = useState(() => isLayerPlaying(layer.id));
   useEffect(() => setPlaying(isLayerPlaying(layer.id)), [layer.id]);
 
-  // Whether the layer has something to place yet. Types that always carry
-  // content of their own — text, metrics, animation — are ready immediately.
-  const hasSource = (() => {
-    if (layer.type === "media") return Boolean(layer.content.assetPath);
-    if (layer.type === "mask") return Boolean(readMaskConfig(layer.content).source);
-    if (layer.type === "capture") return Boolean(readCaptureConfig(layer.content).source);
-    return true;
-  })();
+  // Whether the layer has something to place yet.
+  const hasSource = layerHasSource(layer);
+
+  // A layer that copies a window needs the list to choose from right away.
+  const capturesWindow = layer.type === "capture" && readCaptureConfig(layer.content).source === "window";
+  useEffect(() => {
+    if (!capturesWindow) return;
+    let cancelled = false;
+    void listCaptureWindows().then((windows) => {
+      if (!cancelled) setCaptureWindows(windows);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [layer.id, capturesWindow]);
 
   async function openRegionPicker() {
     if (pickerBusy) return;
@@ -384,7 +433,8 @@ export function LayerProperties({
 
   return (
     <section className="properties" aria-label={t("Layer properties")}>
-      <header className="properties-header">
+      <header className="properties-header" data-kind={layer.type}>
+        <TypeIcon size={17} aria-hidden="true" />
         <input
           className="layer-name-input"
           aria-label={t("Name")}
@@ -400,11 +450,36 @@ export function LayerProperties({
           <div className="properties-group">
             <span className="group-title">{t("Text")}</span>
             <textarea
-              rows={3}
+              ref={textField}
+              rows={2}
               maxLength={1000}
               value={String(layer.content.text ?? "")}
               onChange={(event) => onPatchContent({ text: event.currentTarget.value })}
             />
+            <details className="disclosure variables">
+              <summary>{t("Insert the time, date or a sensor")}</summary>
+              {TEXT_VARIABLE_GROUPS.map((group) => (
+                <div className="variable-row" key={group.label}>
+                  <span>{t(group.label)}</span>
+                  <div>
+                    {group.variables.map((variable) => (
+                      <button
+                        key={variable.variable}
+                        type="button"
+                        className="variable-chip"
+                        title={`${t(variable.label)} · ${variable.variable}`}
+                        // Keeps the cursor in the text: that is where the variable goes.
+                        onPointerDown={(event) => event.preventDefault()}
+                        onClick={() => insertVariable(variable.variable)}
+                      >
+                        <b>{resolveDynamicText(variable.variable)}</b>
+                        {group.sensor && <small>{t(variable.label).replace(group.label, "").trim().toLowerCase()}</small>}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </details>
             <div className="field-grid">
               <label className="field">
                 <span>{t("Font Family")}</span>
@@ -464,33 +539,6 @@ export function LayerProperties({
               onChange={(color) => onPatchContent({ color })}
             />
             <TextEffectFields content={layer.content} palette={palette} onPatchContent={onPatchContent} />
-            {/* Fifteen chips took more room than everything else in the panel
-                put together, and most of the time nothing is being inserted.
-                Folded away, with the list one click from the text it goes into. */}
-            <details className="disclosure">
-              <summary>{t("Insert a variable")}</summary>
-              <div className="variable-groups">
-                {TEXT_VARIABLE_GROUPS.map((group) => (
-                  <div className="variable-group" key={group.label}>
-                    <span className="variable-group-title">{t(group.label)}</span>
-                    <div className="variable-options">
-                      {group.variables.map((variable) => (
-                        <button
-                          key={variable.variable}
-                          type="button"
-                          className="variable-option"
-                          title={`${t(variable.label)} — ${variable.example}`}
-                          onClick={() => onPatchContent({ text: `${String(layer.content.text ?? "")}${variable.variable}` })}
-                        >
-                          <span>{t(variable.label)}</span>
-                          <code>{variable.variable}</code>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </details>
           </div>
         )}
 
@@ -627,16 +675,15 @@ export function LayerProperties({
                 ))}
               </select>
             </label>
-            <Segmented
-              label="Indicator"
+            <MetricTiles
               value={String(layer.content.style ?? "circular")}
-              options={[
-                { value: "circular", label: "", title: "Circular", icon: <CircleGauge size={16} /> },
-                { value: "bar", label: "", title: "Bar", icon: <RectangleHorizontal size={16} /> },
-                { value: "graph", label: "", title: "Graph", icon: <ChartLine size={16} /> },
-                { value: "oscilloscope", label: "", title: "Oscilloscope", icon: <Activity size={16} /> },
-              ]}
-              onChange={(style) => onPatchContent({ style, thickness: style === "graph" || style === "oscilloscope" ? 3 : 14 })}
+              metric={String(layer.content.metric ?? "cpu_usage")}
+              content={{ color: layer.content.color ?? "#5b8cff", track: layer.content.track ?? "#1d2430" }}
+              onPick={(style) => {
+                // Picking the same one again must not reset the thickness set by hand.
+                if (style === (layer.content.style ?? "circular")) return;
+                onPatchContent({ style, thickness: style === "graph" || style === "oscilloscope" ? 3 : 14 });
+              }}
             />
             <details className="metric-scale disclosure">
               <summary>{t("Sensor scale (advanced)")}</summary>
@@ -750,7 +797,7 @@ export function LayerProperties({
           const mask = readMaskConfig(layer.content);
           return (
             <div className="properties-group">
-              <span className="group-title">{t("Step 1 · source")}</span>
+              <span className="group-title">{t("What cuts")}</span>
               <div className="inline-row">
                 <button
                   type="button"
@@ -776,27 +823,7 @@ export function LayerProperties({
 
               {mask.source === "shape" && (
                 <>
-                  <span className="group-title">{t("Step 2 · shape")}</span>
-                  <div className="inline-row">
-                    {(
-                      [
-                        ["circle", "Circle"],
-                        ["rectangle", "Rectangle"],
-                        ["triangle", "Triangle"],
-                        ["polygon", "Polygon"],
-                        ["star", "Star"],
-                      ] as const
-                    ).map(([shape, label]) => (
-                      <button
-                        key={shape}
-                        type="button"
-                        className={`pill${mask.shape === shape ? " pill-on" : ""}`}
-                        onClick={() => onPatchContent({ shape })}
-                      >
-                        {t(label)}
-                      </button>
-                    ))}
-                  </div>
+                  <ShapeTiles value={mask.shape} onPick={(shape) => onPatchContent({ shape })} />
                   {mask.shape === "rectangle" && (
                     <SliderField
                       label="Radius"
@@ -894,12 +921,11 @@ export function LayerProperties({
 
               {mask.source && (
                 <>
-                  <span className="group-title">{t("Step 3 · what it masks")}</span>
+                  <span className="group-title">{t("What it cuts")}</span>
                   <ScopeFields
                     document={theme}
                     layer={layer}
                     scope={mask.scope}
-                    targetId={mask.targetId}
                     onPatchContent={onPatchContent}
                   />
                   <button
@@ -938,7 +964,6 @@ export function LayerProperties({
                 document={theme}
                 layer={layer}
                 scope={correction.scope}
-                targetId={correction.targetId}
                 onPatchContent={onPatchContent}
               />
             </div>
@@ -951,38 +976,18 @@ export function LayerProperties({
           return (
             <div className="properties-group">
               <span className="group-title">{t("Animation")}</span>
-              <label className="field">
-                <span>{t("Preset")}</span>
-                <select value={animation.preset} onChange={(event) => {
-                  const preset = event.currentTarget.value as AnimationPreset;
+              <AnimationTiles
+                value={animation.preset}
+                content={layer.content}
+                onPick={(preset) => {
+                  if (preset === animation.preset) return;
                   onPatchContent({
                     preset,
                     ...ANIMATION_PRESET_COLORS[preset],
                     reaction: preset !== "bars" && animation.reaction === "spectrum" ? "volume" : animation.reaction,
                   });
-                }}>
-                  <optgroup label={t("Digital")}>
-                    <option value="matrix">{t("Matrix")}</option>
-                    <option value="starfield">{t("Starfield")}</option>
-                    <option value="bars">{t("Bars")}</option>
-                    <option value="life">{t("Game of Life")}</option>
-                  </optgroup>
-                  <optgroup label={t("Geometric")}>
-                    <option value="orbit">{t("Orbit")}</option>
-                    <option value="ripples">{t("Ripples")}</option>
-                    <option value="harmonograph">{t("Harmonograph")}</option>
-                  </optgroup>
-                  <optgroup label={t("Ambient")}>
-                    <option value="waves">{t("Waves")}</option>
-                    <option value="aurora">{t("Aurora")}</option>
-                    <option value="lava">{t("Lava lamp")}</option>
-                  </optgroup>
-                  <optgroup label={t("Nature")}>
-                    <option value="snow">{t("Snow")}</option>
-                    <option value="boids">{t("Flock")}</option>
-                  </optgroup>
-                </select>
-              </label>
+                }}
+              />
               <p className="hint animation-hint">{t(controls.hint)}</p>
               <ColorField
                 label="Color"
@@ -1169,10 +1174,7 @@ export function LayerProperties({
                 <button
                   type="button"
                   className={`pill${capture.source === "window" ? " pill-on" : ""}`}
-                  onClick={async () => {
-                    setCaptureWindows(await listCaptureWindows());
-                    onPatchContent({ source: "window" });
-                  }}
+                  onClick={() => onPatchContent({ source: "window" })}
                 >
                   {t("Open window")}
                 </button>
@@ -1300,109 +1302,63 @@ export function LayerProperties({
           </Section>
         )}
 
-        {/* Geometry places a source inside the layer box, so it only means
-            something once there is a source. A correction layer never shows
-            geometry at all: applyCorrection works on whole target surfaces
-            chosen by its scope and never reads the transform.
-
-            Open by default: testers looking for rotation never thought to
-            unfold it. Someone who folds it keeps it folded. */}
-        {layer.type !== "correction" && hasSource && (
-          <Section
-            id="placement"
-            title={layer.type === "capture" ? "Placement on the LCD" : "Placement"}
-            collapsible
-            defaultOpen
-            summary={`${Math.round(layer.transform.x)}, ${Math.round(layer.transform.y)} · ${Math.round(layer.transform.width)}×${Math.round(layer.transform.height)}${layer.transform.rotation ? ` · ${Math.round(layer.transform.rotation)}°` : ""}`}
-          >
-            <div className="placement-grid">
-              <ScrubField short="X" label="X position" value={layer.transform.x} min={-LCD_CANVAS_SIZE} max={LCD_CANVAS_SIZE * 2} unit="px" onChange={(x) => onPatchTransform({ x })} />
-              <ScrubField short="Y" label="Y position" value={layer.transform.y} min={-LCD_CANVAS_SIZE} max={LCD_CANVAS_SIZE * 2} unit="px" onChange={(y) => onPatchTransform({ y })} />
-              <ScrubField short={t("W")} label="Width" value={layer.transform.width} min={1} max={LCD_CANVAS_SIZE * 4} unit="px" onChange={(width) => onPatchTransform(resize("width", width))} />
-              <ScrubField short={t("H")} label="Height" value={layer.transform.height} min={1} max={LCD_CANVAS_SIZE * 4} unit="px" onChange={(height) => onPatchTransform(resize("height", height))} />
-            </div>
-            <div className="placement-tools">
-              <div className="align-grid" role="group" aria-label={t("Align on the screen")}>
-                {ALIGNMENTS.map(({ x, y, label, Icon }) => (
-                  <button
-                    key={label}
-                    type="button"
-                    aria-label={t(label)}
-                    title={t(label)}
-                    onClick={() =>
-                      onPatchTransform({
-                        x: Math.round([0, (LCD_CANVAS_SIZE - layer.transform.width) / 2, LCD_CANVAS_SIZE - layer.transform.width][x]),
-                        y: Math.round([0, (LCD_CANVAS_SIZE - layer.transform.height) / 2, LCD_CANVAS_SIZE - layer.transform.height][y]),
-                      })
-                    }
-                  >
-                    <Icon size={13} />
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                className={`icon-action${aspectLocked ? " icon-action-on" : ""}`}
-                aria-pressed={aspectLocked}
-                aria-label={t(aspectLocked ? "Proportions locked" : "Lock proportions")}
-                title={t(aspectLocked ? "Proportions locked" : "Lock proportions")}
-                onClick={() => setAspectLocked(!aspectLocked)}
-              >
-                {aspectLocked ? <Link2 size={15} /> : <Unlink2 size={15} />}
-              </button>
-              <button
-                type="button"
-                className="icon-action"
-                aria-label={t("Rotate −90°")}
-                title={t("Rotate −90°")}
-                onClick={() => onPatchTransform({ rotation: ((layer.transform.rotation - 90 + 540) % 360) - 180 })}
-              >
-                <RotateCcw size={15} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="icon-action"
-                aria-label={t("Rotate 90°")}
-                title={t("Rotate 90°")}
-                onClick={() => onPatchTransform({ rotation: ((layer.transform.rotation + 90 + 540) % 360) - 180 })}
-              >
-                <RotateCw size={15} aria-hidden="true" />
-              </button>
-            </div>
-            <SliderField
-              label="Rotation"
-              value={layer.transform.rotation}
-              min={-180}
-              max={180}
-              step={1}
-              unit="°"
-              defaultValue={0}
-              onChange={(rotation) => onPatchTransform({ rotation })}
-            />
-            <div className="placement-presets">
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() =>
-                  onPatchTransform({
-                    x: Math.round((LCD_CANVAS_SIZE - layer.transform.width) / 2),
-                    y: Math.round((LCD_CANVAS_SIZE - layer.transform.height) / 2),
-                  })
-                }
-              >
-                {t("Centre on the screen")}
-              </button>
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() => onPatchTransform({ x: 0, y: 0, width: LCD_CANVAS_SIZE, height: LCD_CANVAS_SIZE, rotation: 0 })}
-              >
-                {t("Fill the screen")}
-              </button>
-            </div>
-          </Section>
-        )}
       </div>
+
+      {/* Always in view under the fields, whichever of them are scrolled to.
+          Geometry places a source inside the layer box, so it only means
+          something once there is a source; a correction never reads it. */}
+      {layer.type !== "correction" && hasSource && (
+        <footer className="properties-foot" aria-label={t(layer.type === "capture" ? "Placement on the LCD" : "Placement")}>
+          <div className="align-grid" role="group" aria-label={t("Align on the screen")}>
+            {ALIGNMENTS.map(({ x, y, label, Icon }) => (
+              <button key={label} type="button" aria-label={t(label)} title={t(label)} onClick={() => onPatchTransform(alignedPosition(layer, x, y))}>
+                <Icon size={13} />
+              </button>
+            ))}
+          </div>
+          <div className="placement-grid">
+            <ScrubField short="X" label="X position" value={layer.transform.x} min={-LCD_CANVAS_SIZE} max={LCD_CANVAS_SIZE * 2} onChange={(x) => onPatchTransform({ x })} />
+            <ScrubField short="Y" label="Y position" value={layer.transform.y} min={-LCD_CANVAS_SIZE} max={LCD_CANVAS_SIZE * 2} onChange={(y) => onPatchTransform({ y })} />
+            <ScrubField short={t("W")} label="Width" value={layer.transform.width} min={1} max={LCD_CANVAS_SIZE * 4} onChange={(width) => onPatchTransform(resize("width", width))} />
+            <ScrubField short={t("H")} label="Height" value={layer.transform.height} min={1} max={LCD_CANVAS_SIZE * 4} onChange={(height) => onPatchTransform(resize("height", height))} />
+          </div>
+          <div className="placement-tools">
+            <ScrubField label="Rotation" value={layer.transform.rotation} min={-180} max={180} unit="°" bare onChange={(rotation) => onPatchTransform({ rotation })} />
+            <button
+              type="button"
+              className="icon-action"
+              aria-label={t("Rotate 90°")}
+              title={t("Rotate 90°")}
+              onClick={() => onPatchTransform({ rotation: ((layer.transform.rotation + 90 + 540) % 360) - 180 })}
+            >
+              <RotateCw size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={`icon-action${aspectLocked ? " icon-action-on" : ""}`}
+              aria-pressed={aspectLocked}
+              aria-label={t(aspectLocked ? "Proportions locked" : "Lock proportions")}
+              title={t(aspectLocked ? "Proportions locked" : "Lock proportions")}
+              onClick={() => setAspectLocked(!aspectLocked)}
+            >
+              {aspectLocked ? <Link2 size={15} /> : <Unlink2 size={15} />}
+            </button>
+            {/* Only while the box has been sized by hand: otherwise it already follows the text. */}
+            {layer.type === "text" && layer.content.autoSize !== true && (
+              <button type="button" className="fill-button" onClick={() => onPatchContent({ autoSize: true })}>
+                {t("Fit the text")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="fill-button"
+              onClick={() => onPatchTransform({ x: 0, y: 0, width: LCD_CANVAS_SIZE, height: LCD_CANVAS_SIZE, rotation: 0 })}
+            >
+              {t("Fill the screen")}
+            </button>
+          </div>
+        </footer>
+      )}
     </section>
   );
 }

@@ -5,16 +5,21 @@ import { drawThemeToCanvas, preloadThemeMedia } from "../frameRenderer";
 import { moveWithGuides, type LayerPosition } from "../canvasGeometry";
 import { useTelemetry } from "../telemetry";
 import { useAudioLevel } from "../audioLevel";
-import { readAnimationConfig, readCaptureConfig, readMaskConfig } from "../themeDocument";
+import { readAnimationConfig } from "../themeDocument";
 import { pullCaptureFrame } from "../captureManager";
 import { t } from "../i18n";
 import { isLiveClockRunning, liveClockNow, subscribeLiveClock } from "../liveClock";
 import { hasMetricVariables } from "../textVariables";
+import { hasSource as hasCanvasSource } from "./layerTypes";
+import type { FileUse } from "./LayerPalette";
 
 type HandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "rotate";
 
 interface Props {
   document: ThemeDocument;
+  /** Name of the layer being tried out from the palette, while there is one. */
+  trial: string | null;
+  onDropFiles: (files: File[], use: FileUse) => void;
   /** True while frames are being fed to the panel: the preview then paints on
    *  the same clock, so the screen and the panel show the same instant. */
   live: boolean;
@@ -33,6 +38,8 @@ interface MoveDrag {
   startY: number;
   scale: number;
   positions: LayerPosition[];
+  /** The press landed with a layer already active: it moves, wherever the press was. */
+  kept: boolean;
 }
 
 interface HandleDrag {
@@ -59,15 +66,12 @@ const HANDLES: { id: HandleId; x: number; y: number }[] = [
 
 const MIN_SIDE = 8;
 
-function hasCanvasSource(layer: ThemeLayer): boolean {
-  if (layer.type === "media") return Boolean(layer.content.assetPath);
-  if (layer.type === "mask") return Boolean(readMaskConfig(layer.content).source);
-  if (layer.type === "capture") return Boolean(readCaptureConfig(layer.content).source);
-  return true;
-}
-
 function isCircularMetric(layer: ThemeLayer): boolean {
   return layer.type === "metrics" && (layer.content.style ?? "circular") === "circular";
+}
+
+function canBeMoved(layer: ThemeLayer): boolean {
+  return layer.visible && !layer.locked && layer.type !== "correction" && hasCanvasSource(layer);
 }
 
 /** Turns a canvas-space delta into the layer's own axes, so a rotated layer resizes along its edges. */
@@ -79,7 +83,7 @@ function toLocal(dx: number, dy: number, rotation: number) {
   };
 }
 
-export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMove, onResize, onRotate }: Props) {
+export function CanvasStage({ document: theme, trial, onDropFiles, live, selectedIds, onSelect, onMove, onResize, onRotate }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const overlay = useRef<SVGSVGElement>(null);
   const frame = useRef<HTMLCanvasElement>(null);
@@ -87,11 +91,13 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
 
   const [positions, setPositions] = useState<LayerPosition[]>([]);
   const [guides, setGuides] = useState<{ axis: "x" | "y"; value: number }[]>([]);
-  // Opens at whatever fits the column. Starting at x2 meant the 640px preview
-  // overflowed a column this wide and the canvas arrived wrapped in scrollbars.
-  const [zoom, setZoom] = useState<"one" | "two" | "free">("free");
+  // "fit" follows the window; "free" is the number set with Ctrl + wheel.
+  const [zoom, setZoom] = useState<"fit" | "one" | "two" | "free">("fit");
   const [freeZoom, setFreeZoom] = useState(1);
   const [available, setAvailable] = useState(320);
+  const scaleRef = useRef(1);
+  // What a file held over the canvas would become if it were let go now.
+  const [dropping, setDropping] = useState<FileUse | null>(null);
   const [assetsReady, setAssetsReady] = useState(0);
   // Text can ask for a sensor too. Polling only for a metrics layer meant a
   // text layer holding {CPU_TEMP} or {GPU_FREQ} never had a reading to show and
@@ -173,7 +179,10 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
   useEffect(() => {
     const element = viewport.current;
     if (!element) return;
-    const observer = new ResizeObserver(([entry]) => setAvailable(Math.max(1, entry.contentRect.width - 24)));
+    const observer = new ResizeObserver(([entry]) => {
+      // Room left for the frame around the canvas and the rotation handle.
+      setAvailable(Math.max(160, Math.min(entry.contentRect.width - 56, entry.contentRect.height - 64)));
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
@@ -182,24 +191,16 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
     const element = viewport.current;
     if (!element) return;
     const wheel = (event: WheelEvent) => {
-      if (zoom !== "free" || !event.ctrlKey) return;
+      if (!event.ctrlKey) return;
       event.preventDefault();
       if (drag.current || event.deltaY === 0) return;
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 320 : 1);
-      setFreeZoom((value) => Math.min(3, Math.max(0.25, value * Math.exp(-delta * 0.002))));
+      setFreeZoom(Math.min(4, Math.max(0.25, scaleRef.current * Math.exp(-delta * 0.002))));
+      setZoom("free");
     };
     element.addEventListener("wheel", wheel, { passive: false });
     return () => element.removeEventListener("wheel", wheel);
-  }, [zoom]);
-
-  // Entering free zoom starts at whatever fits the column, so the first sight
-  // of it is the whole panel rather than a corner of it.
-  useEffect(() => {
-    if (zoom !== "free") return;
-    setFreeZoom(Math.min(3, Math.max(0.25, available / LCD_CANVAS_SIZE)));
-    // Only when the mode is entered: following `available` afterwards would
-    // undo the zoom every time the window was resized.
-  }, [zoom]);
+  }, []);
 
   function cancelDrag() {
     drag.current = null;
@@ -223,7 +224,8 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
   // it to the viewport meant it could never exceed about 1x in a column this
   // wide, so Ctrl + wheel looked like it did nothing at all; the viewport
   // scrolls instead.
-  const scale = zoom === "one" ? 1 : zoom === "two" ? 2 : freeZoom;
+  const scale = zoom === "one" ? 1 : zoom === "two" ? 2 : zoom === "fit" ? Math.min(3, available / LCD_CANVAS_SIZE) : freeZoom;
+  scaleRef.current = scale;
   const selectedLayer = selectedIds.length === 1
     ? theme.layers.find((layer) => layer.id === selectedIds[0]) ?? null
     : null;
@@ -322,13 +324,101 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
         return original && (position.x !== original.x || position.y !== original.y);
       });
       if (changed) onMove(active.positions);
+      // A plain click with a layer active picks what is under the pointer;
+      // with Alt, the next one down at that spot.
+      const travelled = Math.hypot(event.clientX - active.startX, event.clientY - active.startY) > 3;
+      if (active.kept && !changed && !travelled) {
+        const under = layersAt(event);
+        const current = under.findIndex((layer) => selectedIds.includes(layer.id));
+        const next = event.altKey ? under[(current + 1) % under.length] : under[0];
+        onSelect(next ? [next.id] : []);
+      }
       setPositions([]);
     }
   }
 
+  /** Layers under the pointer that can be taken hold of, topmost first, masks after the rest. */
+  function layersAt(event: { clientX: number; clientY: number }): ThemeLayer[] {
+    const box = overlay.current!.getBoundingClientRect();
+    const px = ((event.clientX - box.left) / box.width) * LCD_CANVAS_SIZE;
+    const py = ((event.clientY - box.top) / box.height) * LCD_CANVAS_SIZE;
+    const hit = [...theme.layers].reverse().filter((layer) => {
+      if (!canBeMoved(layer)) return false;
+      const { x, y, width, height, rotation } = layer.transform;
+      const local = toLocal(px - x - width / 2, py - y - height / 2, rotation);
+      return Math.abs(local.x) <= width / 2 && Math.abs(local.y) <= height / 2;
+    });
+    // A mask covers what it cuts: picking it first would hide the layer itself.
+    return [...hit.filter((layer) => layer.type !== "mask"), ...hit.filter((layer) => layer.type === "mask")];
+  }
+
+  function handlePointerDown(event: React.PointerEvent<SVGSVGElement>) {
+    if (event.button !== 0 || !event.isPrimary || drag.current) return;
+    event.preventDefault();
+    if (event.ctrlKey || event.shiftKey) {
+      const id = layersAt(event)[0]?.id;
+      if (id) onSelect(selectedIds.includes(id) ? selectedIds.filter((item) => item !== id) : [...selectedIds, id]);
+      return;
+    }
+    // The active layer moves from anywhere on the canvas, so one lying under
+    // another can be dragged without hunting for an edge that shows.
+    const active = theme.layers.filter((layer) => selectedIds.includes(layer.id) && canBeMoved(layer)).map((layer) => layer.id);
+    const kept = active.length > 0;
+    const ids = kept ? active : layersAt(event).slice(0, 1).map((layer) => layer.id);
+    if (!kept) onSelect(ids);
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = {
+      kind: "move",
+      pointer: event.pointerId,
+      ids,
+      kept,
+      startX: event.clientX,
+      startY: event.clientY,
+      positions: [],
+      scale: event.currentTarget.getBoundingClientRect().width / LCD_CANVAS_SIZE,
+    };
+  }
+
+  // The selected outlines last, so nothing is drawn over them.
+  const outlined = theme.layers
+    .filter((layer) => layer.visible && layer.type !== "correction" && hasCanvasSource(layer))
+    .sort((a, b) => Number(selectedIds.includes(a.id)) - Number(selectedIds.includes(b.id)));
+
   return (
     <section className="canvas-stage" aria-label={t("LCD preview")}>
-      <div className="canvas-viewport" ref={viewport}>
+      {trial && (
+        <p className="trial-note">
+          {t("Trying out")}: <b>{trial}</b>
+        </p>
+      )}
+      <div
+        className="canvas-viewport"
+        ref={viewport}
+        data-dropping={dropping ?? undefined}
+        onDragOver={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          setDropping(event.shiftKey ? "mask" : "media");
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(null);
+        }}
+        onDrop={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          setDropping(null);
+          onDropFiles(Array.from(event.dataTransfer.files), event.shiftKey ? "mask" : "media");
+        }}
+        onPointerDown={(event) => {
+          if (event.target === event.currentTarget) onSelect([]);
+        }}
+      >
+        {dropping && (
+          <p className="drop-note">
+            <b>{t(dropping === "mask" ? "Drop to add a mask" : "Drop to add a layer")}</b>
+            <span>{t(dropping === "mask" ? "Let go of Shift for an ordinary layer" : "Hold Shift to use the file as a mask")}</span>
+          </p>
+        )}
         <div className="canvas-stack" style={{ width: LCD_CANVAS_SIZE * scale, height: LCD_CANVAS_SIZE * scale }}>
           <canvas
             ref={frame}
@@ -345,9 +435,7 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
             viewBox={`0 0 ${LCD_CANVAS_SIZE} ${LCD_CANVAS_SIZE}`}
             role="group"
             aria-label={t("320 by 320 LCD canvas")}
-            onPointerDown={(event) => {
-              if (event.target === event.currentTarget) onSelect([]);
-            }}
+            onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={cancelDrag}
@@ -355,9 +443,7 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
               if (drag.current) cancelDrag();
             }}
           >
-            {theme.layers
-              .filter((layer) => layer.visible && layer.type !== "correction" && hasCanvasSource(layer))
-              .map((layer) => {
+            {outlined.map((layer) => {
                 const { width, height, rotation } = layer.transform;
                 const { x, y } = positions.find((position) => position.id === layer.id) ?? layer.transform;
                 const circular = isCircularMetric(layer);
@@ -376,34 +462,6 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
                         event.preventDefault();
                         onSelect([layer.id]);
                       }
-                    }}
-                    onPointerDown={(event) => {
-                      if (layer.locked || event.button !== 0 || !event.isPrimary || drag.current) return;
-                      event.preventDefault();
-                      event.stopPropagation();
-                      if (event.ctrlKey || event.shiftKey) {
-                        onSelect(
-                          selectedIds.includes(layer.id)
-                            ? selectedIds.filter((id) => id !== layer.id)
-                            : [...selectedIds, layer.id]
-                        );
-                        return;
-                      }
-                      const ids = (selectedIds.includes(layer.id) ? selectedIds : [layer.id]).filter((id) =>
-                        theme.layers.some((item) => item.id === id && item.visible && !item.locked)
-                      );
-                      onSelect(ids);
-                      const svg = overlay.current!;
-                      svg.setPointerCapture(event.pointerId);
-                      drag.current = {
-                        kind: "move",
-                        pointer: event.pointerId,
-                        ids,
-                        startX: event.clientX,
-                        startY: event.clientY,
-                        positions: [],
-                        scale: svg.getBoundingClientRect().width / LCD_CANVAS_SIZE,
-                      };
                     }}
                   >
                     {circular
@@ -449,7 +507,7 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
                   x1={selectedLayer.transform.width / 2}
                   y1={selectedCircle ? selectedTop : 0}
                   x2={selectedLayer.transform.width / 2}
-                  y2={(selectedCircle ? selectedTop : 0) - 18}
+                  y2={(selectedCircle ? selectedTop : 0) - 16 / scale}
                   stroke="var(--accent)"
                   vectorEffect="non-scaling-stroke"
                   pointerEvents="none"
@@ -457,7 +515,7 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
                 <circle
                   className="canvas-handle canvas-handle-rotate"
                   cx={selectedLayer.transform.width / 2}
-                  cy={(selectedCircle ? selectedTop : 0) - 22}
+                  cy={(selectedCircle ? selectedTop : 0) - 22 / scale}
                   r={7 / scale}
                   strokeWidth={1.5 / scale}
                   onPointerDown={(event) => {
@@ -543,18 +601,18 @@ export function CanvasStage({ document: theme, live, selectedIds, onSelect, onMo
 
       <div className="canvas-zoombar">
         <div className="lcd-zoom-controls" aria-label={t("LCD preview zoom")}>
+          <button type="button" aria-pressed={zoom === "fit"} onClick={() => setZoom("fit")}>
+            {t("Fit window")}
+          </button>
           <button type="button" aria-pressed={zoom === "one"} onClick={() => setZoom("one")}>
             1:1
           </button>
           <button type="button" aria-pressed={zoom === "two"} onClick={() => setZoom("two")}>
             ×2
           </button>
-          <button type="button" aria-pressed={zoom === "free"} onClick={() => setZoom("free")}>
-            {t("Free")}
-          </button>
         </div>
         <span className="canvas-zoom-label">
-          {Math.round(scale * 100)}%{zoom === "free" ? t(" · Ctrl + wheel / pinch") : ""}
+          {Math.round(scale * 100)}%{t(" · Ctrl + wheel / pinch")}
         </span>
       </div>
     </section>

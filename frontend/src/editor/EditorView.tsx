@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Copy, Eye, EyeOff, GripVertical, Lock, Plus, Redo2, Trash2, Tv, Undo2, Unlock } from "lucide-react";
-import type { ThemeAsset, ThemeDocument } from "../themeDocument";
-import { useThemeDraft } from "./useThemeDraft";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ChevronLeft, ChevronRight, Copy, Eye, EyeOff, GripVertical, Lock, Redo2, Trash2, Tv, Undo2, Unlock, X } from "lucide-react";
+import { LCD_CANVAS_SIZE, type ThemeAsset, type ThemeDocument } from "../themeDocument";
+import { useThemeDraft, withNewLayer } from "./useThemeDraft";
 import { CanvasStage } from "./CanvasStage";
 import { LayerProperties } from "./LayerProperties";
-import { LayerTypeDialog, layerTypeIcon } from "./LayerTypeDialog";
+import { LayerPalette, type FileUse, type LayerChoice } from "./LayerPalette";
+import { ThemePanel } from "./ThemePanel";
+import { bracketPart, layerSummary, layerTargets, layerTypeIcon } from "./layerTypes";
 import { mediaKindForFile } from "../mediaManager";
+import { guessFit, guessMaskChannel } from "../mediaInspect";
+import { TRIAL_LAYER_ID } from "../layerBaking";
 import { t } from "../i18n";
 import { LIVE_FPS, startLiveClock, stopLiveClock, subscribeLiveClock } from "../liveClock";
 import { GestureContext } from "./controls";
@@ -15,6 +20,11 @@ import { showToast } from "../toasts";
 function isTypingField(target: EventTarget): boolean {
   if (target instanceof HTMLTextAreaElement) return true;
   return target instanceof HTMLInputElement && (target.type === "text" || target.type === "search");
+}
+
+/** Controls that use the arrow keys themselves. */
+function usesArrowKeys(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && Boolean(target.closest("input, select, textarea, [role='radiogroup']"));
 }
 
 interface Props {
@@ -46,12 +56,19 @@ export function EditorView({
   onManageFonts,
 }: Props) {
   const draft = useThemeDraft(saved, onPersist);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [pickedIds, setSelectedIds] = useState<string[]>([]);
+  // Undo can take away a layer that is still picked; it must not count as selected.
+  const layers = draft.document?.layers;
+  const selectedIds = useMemo(
+    () => pickedIds.filter((id) => layers?.some((layer) => layer.id === id)),
+    [pickedIds, layers],
+  );
   const [error, setError] = useState<string | null>(null);
   const documentRef = useRef<ThemeDocument | null>(draft.document);
   documentRef.current = draft.document;
   const sending = useRef(false);
-  const [addingLayer, setAddingLayer] = useState(false);
+  // The choice the pointer is on in the palette, shown on the canvas only.
+  const [trial, setTrial] = useState<LayerChoice | null>(null);
   const [layersOpen, setLayersOpen] = useState(true);
   const [propertiesOpen, setPropertiesOpen] = useState(true);
   // The row a dragged layer would land on, so the list says where it is going.
@@ -152,6 +169,16 @@ export function EditorView({
   removeAndTellRef.current = removeAndTell;
 
   useEffect(() => {
+    // Holding an arrow down is one move, so it is one undo step too.
+    let nudging = false;
+    const endNudge = () => {
+      if (!nudging) return;
+      nudging = false;
+      draftRef.current.endGesture();
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key.startsWith("Arrow")) endNudge();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || (event.target && isTypingField(event.target))) return;
       if (event.target instanceof HTMLElement && event.target.closest("[role='dialog']")) return;
@@ -171,6 +198,22 @@ export function EditorView({
         event.preventDefault();
         const id = current.duplicateLayer(selectedRef.current[0]);
         if (id) setSelectedIds([id]);
+      } else if (!mod && !event.altKey && event.key.startsWith("Arrow") && selectedRef.current.length > 0 && !usesArrowKeys(event.target)) {
+        const movable = (current.document?.layers ?? []).filter(
+          (layer) => selectedRef.current.includes(layer.id) && !layer.locked && layer.type !== "correction",
+        );
+        if (movable.length === 0) return;
+        event.preventDefault();
+        const step = event.shiftKey ? 10 : 1;
+        const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
+        const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+        if (!nudging) {
+          nudging = true;
+          current.beginGesture();
+        }
+        for (const layer of movable) {
+          current.patchTransform(layer.id, { x: layer.transform.x + dx, y: layer.transform.y + dy });
+        }
       } else if (!mod && (event.key === "Delete" || event.key === "Backspace") && selectedRef.current.length > 0) {
         // A locked layer is one the user protected: a stray key leaves it be.
         const removable = selectedRef.current.filter(
@@ -182,7 +225,28 @@ export function EditorView({
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", endNudge);
+    return () => {
+      endNudge();
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", endNudge);
+    };
+  }, []);
+
+  // A file let go beside the canvas would otherwise be opened by the web view
+  // in place of the whole editor, unsaved work included.
+  useEffect(() => {
+    const ignoreFiles = (event: DragEvent) => {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    };
+    window.addEventListener("dragover", ignoreFiles);
+    window.addEventListener("drop", ignoreFiles);
+    return () => {
+      window.removeEventListener("dragover", ignoreFiles);
+      window.removeEventListener("drop", ignoreFiles);
+    };
   }, []);
 
   /**
@@ -212,6 +276,12 @@ export function EditorView({
   }, [irlActive, onSendLive]);
 
   const document = draft.document;
+  const tried = useMemo(() => {
+    if (!document || !trial) return null;
+    const { document: next, layer } = withNewLayer(document, trial.type, trial.seed);
+    const shown = { ...layer, id: TRIAL_LAYER_ID };
+    return { document: { ...next, layers: next.layers.map((item) => (item === layer ? shown : item)) }, layer: shown };
+  }, [document, trial]);
   if (!document) return null;
 
   const selectedLayer = selectedIds.length === 1
@@ -277,11 +347,54 @@ export function EditorView({
     });
   }
 
-  return (
-    <section className="editor" aria-label={t("Layer Editor")}>
+  function addChoice({ type, seed }: LayerChoice) {
+    const id = draftRef.current.addLayer(type, seed);
+    if (id) setSelectedIds([id]);
+  }
+
+  /** A file from the palette or dropped on the canvas becomes a layer of its own. */
+  async function addFile(file: File, use: FileUse) {
+    const refuse = (reason: string) =>
+      setError(`${file.name}: ${t(reason)} ${t("PNG, JPG, WEBP, BMP, GIF, MP4 or WEBM up to 32 MB")}`);
+    const kind = mediaKindForFile(file.name);
+    if (!kind) return refuse("This format is not supported.");
+    const asset = await onImportAsset(document!.id, file, use === "mask" ? "mask" : kind);
+    if (!asset) return refuse("The file could not be imported.");
+    setError(null);
+    const name = file.name.replace(/\.[^.]+$/, "").slice(0, 60);
+    const id = use === "mask"
+      ? draftRef.current.addLayer(
+          "mask",
+          {
+            name,
+            content: { source: "file", assetPath: asset.path, assetKind: kind, channel: await guessMaskChannel(file, kind) },
+            transform: { x: 0, y: 0, width: LCD_CANVAS_SIZE, height: LCD_CANVAS_SIZE },
+          },
+          asset,
+        )
+      : draftRef.current.addLayer(
+          "media",
+          {
+            name,
+            content: { assetId: asset.id, assetPath: asset.path, kind },
+            transform: { fit: await guessFit(file, kind) },
+          },
+          asset,
+        );
+    if (id) setSelectedIds([id]);
+  }
+
+  // Masks and corrections with something to act on: each gets its own bracket.
+  const reaching = document.layers
+    .map((layer) => ({ layer, targets: layerTargets(document, layer).map((target) => target.id) }))
+    .filter((entry) => entry.targets.length > 0);
+
+  // The top bar belongs to the shell; the editor fills the middle of it.
+  const barSlot = window.document.getElementById("editor-bar-slot");
+  const bar = (
       <header className="editor-bar">
         <label className="theme-name">
-          <span className="theme-name-label">{t("Theme name")}</span>
+          <span className="visually-hidden">{t("Theme name")}</span>
           <input
             className="theme-name-field"
             value={document.name}
@@ -331,12 +444,17 @@ export function EditorView({
           {applying ? t("Applying…") : t(draft.dirty ? "Save and show on screen" : "Show on screen")}
         </button>
       </header>
+  );
+
+  return (
+    <section className="editor" aria-label={t("Layer Editor")}>
+      {barSlot ? createPortal(bar, barSlot) : bar}
 
       <GestureContext.Provider value={gestureApi}>
       <div
         className="editor-grid"
         data-layers-open={layersOpen}
-        data-properties-open={Boolean(selectedLayer && propertiesOpen)}
+        data-properties-open={propertiesOpen}
         {...gestureHandlers}
       >
         <button
@@ -348,19 +466,18 @@ export function EditorView({
         >
           {layersOpen ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
         </button>
-        {selectedLayer && (
-          <button
-            type="button"
-            className="panel-edge-button panel-edge-button-right"
-            aria-label={t(propertiesOpen ? "Hide properties" : "Show properties")}
-            title={t(propertiesOpen ? "Hide properties" : "Show properties")}
-            onClick={() => setPropertiesOpen((open) => !open)}
+        <button
+          type="button"
+          className="panel-edge-button panel-edge-button-right"
+          aria-label={t(propertiesOpen ? "Hide properties" : "Show properties")}
+          title={t(propertiesOpen ? "Hide properties" : "Show properties")}
+          onClick={() => setPropertiesOpen((open) => !open)}
           >
-            {propertiesOpen ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
-          </button>
-        )}
+          {propertiesOpen ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+        </button>
         {layersOpen && (
         <aside className="layers-column" aria-label={t("Layers")}>
+          <LayerPalette onTry={setTrial} onAdd={addChoice} onAddFile={(file, use) => void addFile(file, use)} />
           <div className="column-head">
             <span>{t("Layers")}</span>
             {/* Undo and redo sat below as plain words, reading as neither
@@ -389,26 +506,8 @@ export function EditorView({
               </button>
             </div>
           </div>
-          {/* Its own full-width row: "Add" squeezed in beside undo and redo was
-              the one action new users had to hunt for. */}
-          <button type="button" className="add-layer-wide" onClick={() => setAddingLayer(true)}>
-            <Plus size={15} aria-hidden="true" />
-            {t("Add layer")}
-          </button>
-
-          {addingLayer && (
-            <LayerTypeDialog
-              onClose={() => setAddingLayer(false)}
-              onPick={(type) => {
-                const id = draft.addLayer(type);
-                if (id) setSelectedIds([id]);
-              }}
-            />
-          )}
-
-
           {listed.length === 0 ? (
-            <p className="hint">{t("No layers yet.")}</p>
+            <p className="hint layers-none">{t("Pick a type above, or drop a picture, GIF or video on the canvas.")}</p>
           ) : (
             <ol className="layer-rows">
               {listed.map((layer) => {
@@ -420,6 +519,8 @@ export function EditorView({
                   // a layer no longer looks like a label with loose buttons
                   // floating beside it.
                   className="layer-row"
+                  data-kind={layer.type}
+                  data-hidden={!layer.visible || undefined}
                   data-selected={selectedIds.includes(layer.id) || undefined}
                   data-drop-target={dropTarget === layer.id || undefined}
                   // Reordering is a drag, and a drag is no use from a keyboard.
@@ -460,6 +561,15 @@ export function EditorView({
                     draft.reorderLayer(event.dataTransfer.getData("text/plain"), layer.id);
                   }}
                 >
+                  <span className="reach" aria-hidden="true">
+                    {reaching.map((entry) => (
+                      <i
+                        key={entry.layer.id}
+                        data-kind={entry.layer.type}
+                        data-part={bracketPart(document.layers, entry.layer.id, layer.id, entry.targets)}
+                      />
+                    ))}
+                  </span>
                   {/* Somewhere to take hold of. Dragging used to start on the
                       name button, which gave no sign that it could be dragged. */}
                   <span
@@ -528,7 +638,10 @@ export function EditorView({
                       const Icon = layerTypeIcon(layer.type);
                       return <Icon className="layer-kind" size={14} aria-hidden="true" />;
                     })()}
-                    <span className="layer-title">{layer.name}</span>
+                    <span className="layer-text">
+                      <span className="layer-title">{layer.name}</span>
+                      <span className="layer-summary">{layerSummary(document, layer)}</span>
+                    </span>
                   </button>
                   )}
                   <button
@@ -581,15 +694,20 @@ export function EditorView({
             </ol>
           )}
           {listed.length > 0 && (
-            <p className="hint layer-hint">{t("Double-click or F2 — rename · Del — delete · Ctrl+D — copy")}</p>
+            <p className="hint layer-hint">{t("F2 — rename · Del — delete · Ctrl+D — copy · arrows — move by 1 px, with Shift by 10")}</p>
           )}
         </aside>
         )}
 
         <CanvasStage
-          document={document}
+          document={tried?.document ?? document}
+          trial={tried?.layer.name ?? null}
           live={irlActive}
-          selectedIds={selectedIds}
+          selectedIds={tried ? [tried.layer.id] : selectedIds}
+          onDropFiles={async (files, use) => {
+            // One by one, so the layers keep the order the files came in.
+            for (const file of files) await addFile(file, use);
+          }}
           onSelect={setSelectedIds}
           onMove={(positions) => {
             for (const position of positions) {
@@ -600,6 +718,9 @@ export function EditorView({
           onRotate={(layerId, rotation) => draft.patchTransform(layerId, { rotation })}
         />
 
+        {!selectedLayer && propertiesOpen && (
+          <ThemePanel document={document} selectedIds={selectedIds} onSelect={setSelectedIds} onRemove={removeAndTell} />
+        )}
         {selectedLayer && propertiesOpen && (
           <LayerProperties
             document={document}
@@ -616,8 +737,13 @@ export function EditorView({
       </GestureContext.Provider>
 
       {(error || draft.error) && (
-        <p className="field-error" role="alert">
-          {error ?? draft.error}
+        <p className="editor-error" role="alert">
+          <span>{error ?? t(draft.error ?? "")}</span>
+          {error && (
+            <button type="button" className="icon-action" aria-label={t("Close")} onClick={() => setError(null)}>
+              <X size={15} aria-hidden="true" />
+            </button>
+          )}
         </p>
       )}
     </section>

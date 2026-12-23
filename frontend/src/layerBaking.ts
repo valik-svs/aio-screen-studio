@@ -31,6 +31,9 @@ const cache = new Map<string, Baked>();
 let lastServed = new Set<string>();
 let served = new Set<string>();
 
+/** The layer being tried out from the palette. It is gone in a moment, so nothing of it is stored. */
+export const TRIAL_LAYER_ID = "trial";
+
 /**
  * True when nothing about this layer's own drawing depends on the clock.
  *
@@ -41,6 +44,7 @@ let served = new Set<string>();
  * touch — so they are left to run each frame.
  */
 export function isStaticLayer(layer: ThemeLayer): boolean {
+  if (layer.id === TRIAL_LAYER_ID) return false;
   switch (layer.type) {
     case "metrics":
     case "capture":

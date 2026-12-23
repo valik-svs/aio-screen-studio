@@ -8,6 +8,7 @@ import { useSettings } from "./useSettings";
 import { setLanguage, t } from "./i18n";
 import { EditorView } from "./editor/EditorView";
 import { FontSettings } from "./FontSettings";
+import { ThemeCardFace } from "./ThemeCardFace";
 import { LIVE_FPS, startLiveClock, stopLiveClock, subscribeLiveClock } from "./liveClock";
 import { useTelemetry } from "./telemetry";
 import { hasMetricVariables } from "./textVariables";
@@ -194,7 +195,7 @@ export function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="wordmark">
-          AIO <span>{t("Screen Studio")}</span>
+          AIO
         </div>
         <nav className="segments" aria-label="Workspace">
           <button
@@ -214,6 +215,8 @@ export function App() {
             {t("Layer Editor")}
           </button>
         </nav>
+        {/* The open editor puts the theme name, saving and showing in here. */}
+        <div id="editor-bar-slot" />
         <div className="topbar-right">
           <span className="device-pill" role="status" aria-live="polite">
             <span className="status-dot" data-connected={status === "Screen connected"} />
@@ -289,7 +292,6 @@ export function App() {
               <div className="theme-grid" aria-label={t("Themes")}>
                 {themeStore.themes.map((theme) => {
                   const isApplied = themeStore.appliedThemeId === theme.id;
-                  const thumb = themeStore.thumbnails[theme.id];
                   return (
                     <article
                       className="theme-card"
@@ -309,10 +311,7 @@ export function App() {
                           })
                         }
                       >
-                        <div className="theme-preview" aria-hidden="true">
-                          {thumb ? <img src={thumb} alt="" className="theme-card-thumb" /> : <span />}
-                        </div>
-                        <h2>{theme.name}</h2>
+                        <ThemeCardFace id={theme.id} name={theme.name} thumbnail={themeStore.thumbnails[theme.id]} />
                       </button>
                       <div className="theme-card-actions">
                         {isApplied ? (

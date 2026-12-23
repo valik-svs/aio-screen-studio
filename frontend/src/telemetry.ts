@@ -117,36 +117,51 @@ function parseSnapshot(value: unknown): TelemetrySnapshot | null {
 }
 
 /**
- * Polls the daemon once per second while `active`. An unreachable daemon keeps
- * the snapshot at `null`, which widgets show as a calm `No data` state.
+ * One poll for the whole window, however many components want readings. Each
+ * used to poll by itself and write its own sample into the shared history, so
+ * two of them on screen made every graph run at twice its speed.
+ */
+const listeners = new Set<(snapshot: TelemetrySnapshot | null) => void>();
+let timer: ReturnType<typeof setInterval> | null = null;
+
+async function poll(): Promise<void> {
+  let next: TelemetrySnapshot | null = null;
+  try {
+    next = parseSnapshot(await invoke<unknown>("get_telemetry"));
+  } catch {
+    // Daemon unreachable: widgets show their calm "No data" state.
+  }
+  if (listeners.size === 0) return;
+  setLatestTelemetry(next);
+  for (const listener of listeners) listener(next);
+}
+
+function subscribe(listener: (snapshot: TelemetrySnapshot | null) => void): () => void {
+  listeners.add(listener);
+  if (timer === null) {
+    timer = setInterval(() => void poll(), 1000);
+    void poll();
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+}
+
+/**
+ * Readings once per second while `active`. An unreachable daemon keeps the
+ * snapshot at `null`, which widgets show as a calm `No data` state.
  */
 export function useTelemetry(active: boolean): TelemetrySnapshot | null {
   const [snapshot, setSnapshot] = useState<TelemetrySnapshot | null>(() => getLatestTelemetry());
 
   useEffect(() => {
     if (!active || !isTauri()) return;
-    let cancelled = false;
-
-    const poll = async () => {
-      try {
-        const value = await invoke<unknown>("get_telemetry");
-        if (cancelled) return;
-        const parsed = parseSnapshot(value);
-        setLatestTelemetry(parsed);
-        setSnapshot(parsed);
-      } catch {
-        if (cancelled) return;
-        setLatestTelemetry(null);
-        setSnapshot(null);
-      }
-    };
-
-    void poll();
-    const interval = setInterval(() => void poll(), 1000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
+    setSnapshot(getLatestTelemetry());
+    return subscribe(setSnapshot);
   }, [active]);
 
   return snapshot;

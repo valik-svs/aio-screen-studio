@@ -68,6 +68,11 @@ const RU_NAMES = {
   months: ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"],
 };
 
+/** Every name {DAY} and {MONTH} can turn into, for measuring the widest one. */
+export function calendarNames(): { days: string[]; months: string[] } {
+  return getLanguage() === "ru" ? RU_NAMES : EN_NAMES;
+}
+
 export function resolveDynamicText(
   template: string,
   now = new Date(),
@@ -94,7 +99,7 @@ export function resolveDynamicText(
   const hh12 = padZero(hours12);
   const ampm = hours >= 12 ? "PM" : "AM";
 
-  const { days: dayNames, months: monthNames } = getLanguage() === "ru" ? RU_NAMES : EN_NAMES;
+  const { days: dayNames, months: monthNames } = calendarNames();
 
   let resolved = template;
   for (const entry of METRIC_TOKENS) {
