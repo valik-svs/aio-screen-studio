@@ -25,7 +25,12 @@ interface Baked {
   canvas: HTMLCanvasElement;
 }
 
+/** By theme and layer: a duplicated theme keeps the layer ids of its original. */
 const cache = new Map<string, Baked>();
+
+function memoryKey(themeId: string, layer: ThemeLayer): string {
+  return `${themeId}/${layer.id}`;
+}
 
 /** Layer ids drawn from cache during the last frame, for the editor's status line. */
 let lastServed = new Set<string>();
@@ -121,7 +126,7 @@ export async function primeBakedLayers(themeId: string, layers: ThemeLayer[]): P
     layers
       .filter((layer) => layer.visible && isStaticLayer(layer))
       .filter((layer) => {
-        const entry = cache.get(layer.id);
+        const entry = cache.get(memoryKey(themeId, layer));
         return !entry || entry.fingerprint !== fingerprint(layer);
       })
       .map(async (layer) => {
@@ -138,7 +143,7 @@ export async function primeBakedLayers(themeId: string, layers: ThemeLayer[]): P
           canvas.height = bitmap.height;
           canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
           bitmap.close();
-          cache.set(layer.id, { fingerprint: fingerprint(layer), canvas });
+          cache.set(memoryKey(themeId, layer), { fingerprint: fingerprint(layer), canvas });
         } catch {
           // No cached copy, or it could not be decoded: it will be drawn once.
         }
@@ -152,9 +157,9 @@ export async function primeBakedLayers(themeId: string, layers: ThemeLayer[]): P
  * The caller must not draw into what it gets back: the cache would be painted
  * over by the masks and corrections that run later in the frame.
  */
-export function takeBakedLayer(layer: ThemeLayer): HTMLCanvasElement | null {
+export function takeBakedLayer(layer: ThemeLayer, themeId = ""): HTMLCanvasElement | null {
   if (!isStaticLayer(layer)) return null;
-  const entry = cache.get(layer.id);
+  const entry = cache.get(memoryKey(themeId, layer));
   if (!entry || entry.fingerprint !== fingerprint(layer)) return null;
   served.add(layer.id);
   return entry.canvas;
@@ -169,7 +174,7 @@ export function bakeLayer(layer: ThemeLayer, source: HTMLCanvasElement, themeId 
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   ctx.drawImage(source, 0, 0);
-  cache.set(layer.id, { fingerprint: fingerprint(layer), canvas });
+  cache.set(memoryKey(themeId, layer), { fingerprint: fingerprint(layer), canvas });
   void persist(themeId, layer, canvas);
 }
 

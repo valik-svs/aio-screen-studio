@@ -1161,7 +1161,7 @@ export function drawThemeToCanvas(
     }
     const canvas = pooledSurface(pooled++);
     const context = canvas.getContext("2d")!;
-    const baked = takeBakedLayer(layer);
+    const baked = takeBakedLayer(layer, theme.id);
     if (baked) {
       // Copied rather than used directly: pass two paints masks and corrections
       // straight onto this surface, which would otherwise ruin the cache.
