@@ -23,6 +23,33 @@ const RU: Record<string, string> = {
   "Your screen starts here.": "Ваш экран начинается здесь.",
   "Create an empty theme to begin building a composition.":
     "Создайте пустую тему, чтобы начать собирать композицию.",
+  "Import theme": "Импорт темы",
+  Export: "Экспорт",
+  "Export to a file": "Экспорт в файл",
+  "AIO Screen Studio theme": "Тема AIO Screen Studio",
+  "Theme saved to “{file}”": "Тема сохранена в файл «{file}»",
+  "Theme “{name}” imported": "Тема «{name}» импортирована",
+  "The theme was not exported": "Тема не экспортирована",
+  "The theme was not imported": "Тема не импортирована",
+  Close: "Закрыть",
+  "Please try again.": "Попробуйте ещё раз.",
+  "This computer does not have these fonts. The text uses a fallback until you add them in Settings → Fonts:":
+    "На этом компьютере нет этих шрифтов. Пока вы не добавите их в разделе «Настройки → Шрифты», текст рисуется запасным:",
+  "This is not a theme file, or it is damaged.": "Это не файл темы, или он повреждён.",
+  "This theme file was made by a newer version of the app.": "Файл темы создан в более новой версии приложения.",
+  "The theme file holds something a theme cannot contain, so it was not imported.":
+    "В файле есть то, чего в теме быть не может, поэтому он не импортирован.",
+  "This theme has a value outside what a theme file allows, so it was not exported.":
+    "В теме есть значение за пределами допустимого для файла темы, поэтому она не экспортирована.",
+  "The theme is too large: at most 32 MB per file, 512 MB and 256 files in total.":
+    "Тема слишком большая: не более 32 МБ на файл, 512 МБ и 256 файлов всего.",
+  "A picture or video in the theme is damaged, too large to draw, or not of a supported type.":
+    "Картинка или видео в теме повреждены, слишком велики для отрисовки или имеют неподдерживаемый тип.",
+  "A picture or video this theme uses is missing.": "Не хватает картинки или видео, которые использует тема.",
+  "The theme file could not be read.": "Не удалось прочитать файл темы.",
+  "The theme file could not be saved. Check the folder and free space.":
+    "Не удалось сохранить файл темы. Проверьте папку и свободное место.",
+  "The theme could not be stored. Check free disk space.": "Не удалось сохранить тему. Проверьте свободное место на диске.",
   "Theme storage is available in the desktop app.": "Хранилище тем доступно в desktop-приложении.",
   Apply: "Применить",
   "On screen": "На экране",
@@ -409,9 +436,7 @@ const RU: Record<string, string> = {
   "Not in this version": "Не в этой версии",
   Integrations: "Интеграции",
   "Check for updates": "Проверка обновлений",
-  "Import / export themes": "Импорт и экспорт тем",
   beta: "бета",
-  "not available yet": "пока недоступно",
   "The settings could not be saved.": "Настройки не удалось сохранить.",
   "Layer name": "Имя слоя",
   "Add layer": "Добавить слой",
@@ -543,7 +568,6 @@ const RU: Record<string, string> = {
   "Mask from a picture, GIF or video": "Маска из картинки, GIF или видео",
   "PNG, JPG, WEBP, BMP, GIF, MP4 or WEBM up to 32 MB": "Подходят PNG, JPG, WEBP, BMP, GIF, MP4 и WEBM до 32 МБ.",
   "Pick a type above, or drop a picture, GIF or video on the canvas.": "Выберите тип выше или перетащите на холст картинку, GIF или видео.",
-  "Close": "Закрыть",
   "F2 — rename · Del — delete · Ctrl+D — copy · arrows — move by 1 px, with Shift by 10": "F2 — имя, Del — удалить, Ctrl+D — копия, стрелки — сдвиг на 1 px, с Shift на 10",
   "Drop to add a mask": "Отпустите, чтобы добавить маску",
   "Drop to add a layer": "Отпустите, чтобы добавить слой",

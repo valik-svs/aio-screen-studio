@@ -4,6 +4,7 @@ mod capture;
 mod commands;
 mod diagnostics;
 mod fonts;
+mod theme_archive;
 mod theme_store;
 mod playback;
 mod region_picker;
@@ -95,6 +96,8 @@ pub fn run() {
             commands::save_theme,
             commands::duplicate_theme,
             commands::delete_theme,
+            commands::export_theme,
+            commands::import_theme,
             commands::apply_theme_frame,
             commands::preview_theme_frame,
             commands::preview_theme_frame_raw,

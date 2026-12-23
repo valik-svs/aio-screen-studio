@@ -23,8 +23,14 @@ uuid = { version = "1", features = ["v4"] }
 ttf-parser = "0.25"
 # Lists the fonts installed in Windows exactly as the daemon finds them.
 fontdb = "0.24.0"
+# Theme files (.aiotheme) are ZIP archives.
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+# Reads picture dimensions from the header, without decoding untrusted data.
+imagesize = { version = "0.15.0", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
 
 [target.'cfg(windows)'.dependencies]
+# The system open and save dialogs for theme files.
+rfd = { version = "0.18.0", default-features = false }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",

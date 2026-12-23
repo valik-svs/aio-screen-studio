@@ -14,7 +14,7 @@ use uuid::Uuid;
 const THEME_DOCUMENT_VERSION: u32 = 1;
 const LCD_CANVAS_SIZE: u32 = 320;
 const THEMES_DIRECTORY: &str = "themes";
-const THEME_FILE: &str = "theme.json";
+pub(crate) const THEME_FILE: &str = "theme.json";
 const DEFAULT_THEME_NAME: &str = "Untitled theme";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -222,14 +222,14 @@ pub fn theme_dir(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
     Ok(themes_root(app)?.join(id))
 }
 
-fn themes_root(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn themes_root(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map(|path| path.join(THEMES_DIRECTORY))
         .map_err(|error| format!("Cannot resolve the application data directory: {error}"))
 }
 
-fn load_from_root(root: &Path, id: &str) -> Result<ThemeDocument, String> {
+pub(crate) fn load_from_root(root: &Path, id: &str) -> Result<ThemeDocument, String> {
     validate_identifier(id, "theme")?;
     let document_path = root.join(id).join(THEME_FILE);
     let document = read_document(&document_path)?;
@@ -391,7 +391,7 @@ fn empty_document(id: String, name: String) -> ThemeDocument {
     }
 }
 
-fn write_new_document(directory: &Path, document: &ThemeDocument) -> Result<(), String> {
+pub(crate) fn write_new_document(directory: &Path, document: &ThemeDocument) -> Result<(), String> {
     let destination = directory.join(THEME_FILE);
     if destination.exists() {
         return Err(format!(
@@ -436,7 +436,7 @@ fn read_document(path: &Path) -> Result<ThemeDocument, String> {
         .map_err(|error| format!("Invalid theme document {}: {error}", path.display()))
 }
 
-fn validate_document(document: &ThemeDocument) -> Result<(), String> {
+pub(crate) fn validate_document(document: &ThemeDocument) -> Result<(), String> {
     Uuid::parse_str(&document.id).map_err(|_| "Theme id must be a UUID".to_string())?;
     validated_name(&document.name)?;
     if document.version != THEME_DOCUMENT_VERSION {
@@ -527,6 +527,10 @@ fn validate_text_content(
         return Err("Text layer content must contain 1–1000 characters".into());
     }
     Ok(())
+}
+
+pub(crate) fn is_safe_asset_path(path: &str) -> bool {
+    validate_asset_path(path).is_ok()
 }
 
 fn validate_asset_path(path: &str) -> Result<(), String> {

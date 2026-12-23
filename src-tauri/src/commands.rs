@@ -6,7 +6,7 @@ use tauri::ipc::{InvokeBody, Request};
 use tauri::{Manager, State};
 
 use crate::client::DaemonClient;
-use crate::theme_store;
+use crate::{theme_archive, theme_store};
 
 #[derive(Default)]
 pub struct AppState {
@@ -377,6 +377,49 @@ pub fn duplicate_theme(
 #[tauri::command]
 pub fn delete_theme(app: tauri::AppHandle, id: String, confirmed: bool) -> Result<(), String> {
     theme_store::delete(&app, &id, confirmed)
+}
+
+/// Save one theme with its media as an `.aiotheme` file the user picks. Returns
+/// the file's name, or null when the dialog was cancelled.
+#[tauri::command]
+pub async fn export_theme(
+    window: tauri::WebviewWindow,
+    id: String,
+    file_type: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = window.app_handle();
+        let suggested = theme_archive::suggested_file_name(app, &id)?;
+        let picked = rfd::FileDialog::new()
+            .set_parent(&window)
+            .add_filter(file_type, &[theme_archive::FILE_EXTENSION])
+            .set_file_name(suggested)
+            .save_file();
+        let Some(path) = picked else { return Ok(None) };
+        theme_archive::export(app, &id, &path)?;
+        Ok(Some(path.file_name().unwrap_or_default().to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Add a theme from an `.aiotheme` file the user picks, always as a new theme.
+/// Returns null when the dialog was cancelled.
+#[tauri::command]
+pub async fn import_theme(
+    window: tauri::WebviewWindow,
+    file_type: String,
+) -> Result<Option<theme_archive::ImportedTheme>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = rfd::FileDialog::new()
+            .set_parent(&window)
+            .add_filter(file_type, &[theme_archive::FILE_EXTENSION])
+            .pick_file();
+        let Some(path) = picked else { return Ok(None) };
+        theme_archive::import(window.app_handle(), &path).map(Some)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Save an imported media asset directly into the theme's local storage directory.

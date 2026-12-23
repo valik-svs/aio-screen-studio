@@ -91,6 +91,8 @@ main:has(.editor) { padding: var(--s3) var(--s3) var(--s3); overflow: hidden; }
 .themes-view { width: min(1120px, 100%); margin: 0 auto; }
 .themes-heading { display: flex; align-items: end; justify-content: space-between; gap: 24px; padding-bottom: 32px; border-bottom: 1px solid var(--border); }
 .themes-heading h1 { margin-bottom: 7px; }
+.themes-heading-actions { display: flex; align-items: center; gap: 10px; }
+.themes-heading-actions .secondary-button { display: inline-flex; align-items: center; gap: 8px; min-height: 42px; white-space: nowrap; }
 .primary-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 0 16px; border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border)); border-radius: 11px; background: var(--accent); color: #131622; font-size: 14px; font-weight: 700; white-space: nowrap; }
 .primary-button:hover:not(:disabled) { filter: brightness(1.06); }
 .secondary-button { min-height: 40px; padding: 0 14px; border: 1px solid var(--border); border-radius: 10px; background: transparent; color: var(--text); font-size: 13px; }

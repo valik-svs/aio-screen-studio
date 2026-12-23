@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Toaster, showToast } from "./toasts";
 import type { ThemeStarter } from "./useThemes";
-import { Copy, Pencil, Plus, Settings, Trash2, X } from "lucide-react";
+import { Copy, Download, Pencil, Plus, Settings, Trash2, Upload, X } from "lucide-react";
 import { useDeviceStatus } from "./useDeviceStatus";
 import { useThemes } from "./useThemes";
 import { useSettings } from "./useSettings";
@@ -9,6 +9,7 @@ import { setLanguage, t } from "./i18n";
 import { EditorView } from "./editor/EditorView";
 import { FontSettings } from "./FontSettings";
 import { ThemeCardFace } from "./ThemeCardFace";
+import { ThemeTransferNotice, useThemeTransfer } from "./ThemeTransfer";
 import { LIVE_FPS, startLiveClock, stopLiveClock, subscribeLiveClock } from "./liveClock";
 import { materialUsesTelemetry } from "./materials";
 import { useTelemetry } from "./telemetry";
@@ -29,6 +30,7 @@ export function App() {
   setLanguage(appSettings.language);
 
   const themeStore = useThemes();
+  const themeTransfer = useThemeTransfer(themeStore.loadThemes);
   const settingsDialog = useRef<HTMLDialogElement>(null);
   const deleteThemeDialog = useRef<HTMLDialogElement>(null);
   const newThemeDialog = useRef<HTMLDialogElement>(null);
@@ -244,15 +246,26 @@ export function App() {
                 <h1 id="themes-title">{t("Themes")}</h1>
                 <p>{t("Your saved screen compositions.")}</p>
               </div>
-              {themeStore.themes.length > 0 && <button
-                className="primary-button"
-                type="button"
-                disabled={themeStore.loading || themeStore.creating}
-                onClick={openNewTheme}
-              >
-                <Plus size={17} aria-hidden="true" />
-                {themeStore.creating ? t("Creating…") : t("New theme")}
-              </button>}
+              {themeStore.themes.length > 0 && <div className="themes-heading-actions">
+                <button
+                  className="secondary-button"
+                  type="button"
+                  disabled={themeStore.loading || themeStore.catalogBusy || themeTransfer.busy !== null}
+                  onClick={() => void themeTransfer.importTheme()}
+                >
+                  <Download size={16} aria-hidden="true" />
+                  {themeTransfer.busy === "import" ? t("Importing…") : t("Import theme")}
+                </button>
+                <button
+                  className="primary-button"
+                  type="button"
+                  disabled={themeStore.loading || themeStore.creating}
+                  onClick={openNewTheme}
+                >
+                  <Plus size={17} aria-hidden="true" />
+                  {themeStore.creating ? t("Creating…") : t("New theme")}
+                </button>
+              </div>}
             </div>
 
             {themeStore.loading && <p className="themes-message">{t("Loading themes…")}</p>}
@@ -278,6 +291,14 @@ export function App() {
                 >
                   <Plus size={17} aria-hidden="true" />
                   {themeStore.creating ? t("Creating…") : t("New theme")}
+                </button>
+                <button
+                  className="text-button restore-defaults-button"
+                  type="button"
+                  disabled={themeTransfer.busy !== null}
+                  onClick={() => void themeTransfer.importTheme()}
+                >
+                  {themeTransfer.busy === "import" ? t("Importing…") : t("Import theme")}
                 </button>
                 <button
                   className="text-button restore-defaults-button"
@@ -362,6 +383,16 @@ export function App() {
                           <Copy size={15} aria-hidden="true" />
                         </button>
                         <button
+                          className="icon-action"
+                          type="button"
+                          aria-label={`${t("Export")} ${theme.name}`}
+                          title={t("Export to a file")}
+                          disabled={themeStore.catalogBusy || themeTransfer.busy !== null}
+                          onClick={() => void themeTransfer.exportTheme(theme.id)}
+                        >
+                          <Upload size={15} aria-hidden="true" />
+                        </button>
+                        <button
                           className="icon-action icon-action-danger"
                           type="button"
                           aria-label={`${t("Delete")} ${theme.name}`}
@@ -415,6 +446,7 @@ export function App() {
         ) : null}
       </main>
       <Toaster />
+      <ThemeTransferNotice notice={themeTransfer.notice} onClose={themeTransfer.dismissNotice} />
 
       <dialog ref={leaveDialog} aria-labelledby="leave-title">
         <div className="dialog-content">
@@ -743,9 +775,6 @@ export function App() {
               </li>
               <li>
                 {t("Check for updates")} <span className="badge">{t("beta")}</span>
-              </li>
-              <li>
-                {t("Import / export themes")} <span className="badge">{t("not available yet")}</span>
               </li>
             </ul>
             </details>
