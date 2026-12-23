@@ -15,8 +15,8 @@
 
 | инструмент | версия, на которой собрано | зачем |
 |---|---|---|
-| **Node.js** | 25.6.1 | фронтенд, Vite, Tauri CLI |
-| **npm** | 11.9.0 | зависимости фронтенда |
+| **Node.js** | 22 (не ниже 22.12, на нём собирает CI) | фронтенд, Vite, Tauri CLI |
+| **npm** | из состава Node.js | зависимости фронтенда |
 | **Rust** | 1.98.1 (MSVC) | приложение и демон |
 | **Visual Studio Build Tools** | 2019 или 2022, нагрузка «Разработка на C++» | линковщик `link.exe` для MSVC |
 | **WebView2 Runtime** | системный | окно Tauri; в Windows 11 уже есть |
@@ -112,9 +112,18 @@ Rust находит Visual Studio сам.
 - тег `vX.Y.Z` — ещё и релиз с установщиком. Тег должен совпадать с `version`
   в `src-tauri/tauri.conf.json`, иначе сборка остановится.
 
-Выпуск версии: поднять версию в `package.json`, `src-tauri/Cargo.toml` и
-`src-tauri/tauri.conf.json`, закоммитить, затем `git tag v0.1.2` и
-`git push origin v0.1.2`.
+Выпуск версии:
+
+1. Поднять версию в `package.json`, `src-tauri/Cargo.toml` и
+   `src-tauri/tauri.conf.json`.
+2. Обновить lock-файлы: `npm install --package-lock-only` и
+   `tools\cargo-with-msvc.cmd update --workspace --manifest-path src-tauri\Cargo.toml`.
+   CI собирает с `--locked` и упадёт, если `src-tauri/Cargo.lock` отстал.
+3. Закоммитить, дождаться зелёной сборки `main` и проверить установщик из
+   артефакта `installer` по `TEST_CHECKLIST_RU.md`.
+4. `git tag v0.2.0` и `git push origin v0.2.0`. Релиз публикуется сразу, без
+   черновика, с автоматически собранным описанием.
+5. Заменить описание своим: `gh release edit v0.2.0 --notes-file <файл>`.
 
 ### Установщик локально
 
