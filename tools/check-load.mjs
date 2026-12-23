@@ -1,0 +1,316 @@
+/**
+ * Checks that the window does no work nobody asked for: `npm run check:load`.
+ *
+ * It opens the real interface in a browser with the app process replaced by a
+ * stand-in that counts what the window asks of it. No themes, no panel and no
+ * daemon are touched. Takes about a minute.
+ *
+ * The browser is the installed Edge or Chrome; AIO_BROWSER names another one.
+ */
+
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+import { createServer } from "vite";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const base64 = (path) => readFileSync(resolve(root, path)).toString("base64");
+const ASSETS = {
+  "assets/picture.png": base64("src-tauri/icons/128x128.png"),
+  "assets/clip.webm": base64("daemon/tests/media/vp9.webm"),
+};
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/* ---------- themes ---------- */
+
+const box = (x = 0, y = 0, width = 320, height = 320) => ({ x, y, width, height, rotation: 0, opacity: 1, fit: "cover" });
+const layer = (number, type, content, transform = box()) => ({
+  id: `aaaaaaaa-0000-4000-8000-00000000000${number}`,
+  type,
+  name: `${type} ${number}`,
+  visible: true,
+  locked: false,
+  transform,
+  content,
+});
+const picture = (number, transform) => layer(number, "media", { assetPath: "assets/picture.png", kind: "image" }, transform);
+const video = (number, transform) => layer(number, "media", { assetPath: "assets/clip.webm", kind: "video", loop: true, speed: 1 }, transform);
+const text = (number, value, transform) => layer(number, "text", { text: value, fontSize: 40, color: "#ffffff", align: "center" }, transform);
+const theme = (number, layers) => ({
+  id: `11111111-2222-4333-8444-55555555550${number}`,
+  name: `Theme ${number}`,
+  version: 1,
+  canvas: { width: 320, height: 320, background: "transparent" },
+  layers,
+  assets: [],
+});
+
+/* ---------- the stand-in for the app process, run inside the page ---------- */
+
+function standIn({ themes, assets, applied }) {
+  const load = (window.load = { calls: {}, writes: 0, made: [], revoked: [], seeks: 0, videos: [], jump: 0 });
+  window.isTauri = true;
+
+  const now = performance.now.bind(performance);
+  performance.now = () => now() + load.jump;
+  const make = URL.createObjectURL.bind(URL);
+  const revoke = URL.revokeObjectURL.bind(URL);
+  URL.createObjectURL = (blob) => {
+    const url = make(blob);
+    load.made.push(url);
+    return url;
+  };
+  URL.revokeObjectURL = (url) => {
+    load.revoked.push(url);
+    revoke(url);
+  };
+  const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime");
+  Object.defineProperty(HTMLMediaElement.prototype, "currentTime", {
+    get() {
+      return time.get.call(this);
+    },
+    set(value) {
+      load.seeks += 1;
+      time.set.call(this, value);
+    },
+  });
+  const create = document.createElement.bind(document);
+  document.createElement = (name, ...rest) => {
+    const element = create(name, ...rest);
+    if (name === "video") load.videos.push(element);
+    return element;
+  };
+
+  const pictures = {};
+  let callback = 0;
+  const answers = {
+    info: () => ({ connected: true, port: "COM3" }),
+    list_themes: () => themes.map(({ id, name, version }) => ({ id, name, version })),
+    load_theme: ({ id }) => structuredClone(themes.find((item) => item.id === id)),
+    save_theme: ({ document: saved }) => {
+      themes[themes.findIndex((item) => item.id === saved.id)] = structuredClone(saved);
+      return structuredClone(saved);
+    },
+    delete_theme: ({ id }) => void themes.splice(themes.findIndex((item) => item.id === id), 1),
+    applied_theme_id: () => applied,
+    playback_status: () => ({ themeId: applied, daemon: false, paused: false }),
+    get_settings: () => ({ language: "en" }),
+    read_theme_asset: ({ assetPath }) => Array.from(atob(assets[assetPath]), (char) => char.charCodeAt(0)),
+    read_baked_layer: ({ themeId, key }) => pictures[`${themeId}/${key}`] ?? null,
+    write_baked_layer: ({ themeId, key, bytes }) => {
+      load.writes += 1;
+      pictures[`${themeId}/${key}`] = bytes;
+    },
+    list_fonts: () => [],
+    list_installed_fonts: () => [],
+    "plugin:event|listen": () => 1,
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: () => ++callback,
+    metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+    invoke: async (command, args) => {
+      load.calls[command] = (load.calls[command] ?? 0) + 1;
+      return answers[command]?.(args) ?? null;
+    },
+  };
+}
+
+/* ---------- checks ---------- */
+
+const writes = (page) => page.evaluate(() => window.load.writes);
+/** How many pictures of layers were written while `action` ran. */
+async function writesDuring(page, action) {
+  const before = await writes(page);
+  await action();
+  return (await writes(page)) - before;
+}
+
+async function openEditor(page) {
+  await page.locator(".theme-card-select").first().dblclick();
+  await page.locator(".editor-bar").waitFor();
+  await sleep(1500);
+}
+
+async function dragOnCanvas(page) {
+  const area = await page.locator(".canvas-frame").first().boundingBox();
+  const at = (part) => area.x + area.width * part;
+  const y = area.y + area.height / 2;
+  await page.mouse.move(at(0.5), y);
+  await page.mouse.down();
+  for (let step = 0; step < 60; step++) {
+    await page.mouse.move(at(0.5 + 0.3 * Math.sin(step / 6)), y + step / 2);
+    await sleep(25);
+  }
+  await page.mouse.up();
+  await sleep(500);
+}
+
+const unsaved = (page) => page.locator(".dirty-chip").isVisible();
+
+const CHECKS = [
+  {
+    // Two themes that share layer ids once rewrote each other's pictures for
+    // as long as the gallery was open.
+    name: "A theme and its changed copy in the gallery",
+    themes: () => [theme(1, [picture(1), text(2, "One")]), theme(2, [picture(1, box(20, 20, 200, 200)), text(2, "Two")])],
+    async run(page, expect) {
+      await sleep(3000);
+      expect("pictures stored on first sight, one a layer", await writes(page), (n) => n === 4);
+      expect("disk writes in 5 s after that", await writesDuring(page, () => sleep(5000)), (n) => n === 0);
+    },
+  },
+  {
+    name: "Editing without saving, with the same theme on the screen",
+    themes: () => [theme(1, [text(1, "Hello", box(60, 100, 200, 100))])],
+    applied: true,
+    async run(page, expect) {
+      await sleep(1500);
+      await openEditor(page);
+      await page.locator(".layer-select").first().click();
+      const dragged = await writesDuring(page, () => dragOnCanvas(page));
+      expect("the drag changed the theme", await unsaved(page), (yes) => yes);
+      expect("disk writes while dragging", dragged, (n) => n === 0);
+      const field = page.locator("textarea").first();
+      await field.click();
+      const typed = await writesDuring(page, () => page.keyboard.type("twenty letters long!", { delay: 60 }));
+      expect("the text arrived", (await field.inputValue()).includes("twenty letters long!"), (yes) => yes);
+      expect("disk writes while typing", typed, (n) => n === 0);
+      const saved = await writesDuring(page, async () => {
+        await page.keyboard.press("Escape");
+        await page.locator(".editor-bar button", { hasText: /^Save$/ }).click();
+        await sleep(2000);
+      });
+      expect("disk writes after saving one changed layer", saved, (n) => n === 1);
+    },
+  },
+  {
+    name: "Two layers playing the same video",
+    themes: () => [theme(1, [video(1, box(0, 0, 320, 160))])],
+    async run(page, expect) {
+      await sleep(1000);
+      await openEditor(page);
+      // A copy made later starts later: that difference is what made the two
+      // layers pull one shared player back and forth.
+      await page.locator(".layer-select").first().click();
+      await page.keyboard.press("Control+d");
+      await sleep(1000);
+      const playing = () =>
+        page.evaluate(() => ({
+          seeks: window.load.seeks,
+          times: window.load.videos.filter((item) => item.src && !item.paused).map((item) => item.currentTime),
+        }));
+      const before = await playing();
+      const seen = [];
+      for (let round = 0; round < 12; round++) {
+        await sleep(250);
+        seen.push((await playing()).times);
+      }
+      const moved = [0, 1].map((n) => new Set(seen.map((times) => times[n])).size);
+      expect("videos playing", before.times.length, (n) => n === 2);
+      expect("jumps back to the start in 3 s", (await playing()).seeks - before.seeks, (n) => n === 0);
+      expect("different positions seen of each, out of 12", Math.min(...moved), (n) => n >= 8);
+      await page.keyboard.press("Delete");
+      await sleep(5000);
+      expect("videos still playing after one layer is deleted", (await playing()).times.length, (n) => n === 1);
+    },
+  },
+  {
+    name: "The computer slept for 10 minutes",
+    themes: () => [theme(1, [text(1, "{HH:MM}")])],
+    applied: true,
+    async run(page, expect) {
+      await sleep(2000);
+      const frames = () => page.evaluate(() => window.load.calls.applied_theme_frame_raw ?? 0);
+      const rate = async () => {
+        const before = await frames();
+        await sleep(3000);
+        return Math.round(((await frames()) - before) / 3);
+      };
+      expect("frames a second before", await rate(), (n) => n >= 10 && n <= 35);
+      await page.evaluate(() => void (window.load.jump += 600_000));
+      expect("frames a second after", await rate(), (n) => n >= 10 && n <= 35);
+    },
+  },
+  {
+    name: "Deleting a theme",
+    themes: () => [theme(1, [picture(1)]), theme(2, [picture(1)])],
+    async run(page, expect) {
+      await sleep(2000);
+      expect("pictures held by two themes", await page.evaluate(() => window.load.made.length), (n) => n === 2);
+      await page.locator(".icon-action-danger").first().click();
+      await page.getByRole("button", { name: "Delete permanently" }).click();
+      await sleep(1000);
+      expect("released with the first", await page.evaluate(() => window.load.revoked.length), (n) => n === 1);
+    },
+  },
+];
+
+/* ---------- running ---------- */
+
+async function launch() {
+  const args = ["--autoplay-policy=no-user-gesture-required"];
+  const tries = process.env.AIO_BROWSER
+    ? [{ executablePath: process.env.AIO_BROWSER }]
+    : [{ channel: "msedge" }, { channel: "chrome" }];
+  for (const [index, option] of tries.entries()) {
+    try {
+      return await chromium.launch({ ...option, args });
+    } catch (error) {
+      if (index < tries.length - 1) continue;
+      throw new Error(`No browser to run the checks in. Install Edge or Chrome, or set AIO_BROWSER to one.\n${error.message}`);
+    }
+  }
+}
+
+async function runCheck(browser, address, check) {
+  const lines = [];
+  let passed = true;
+  const expect = (what, value, holds) => {
+    const ok = holds(value);
+    passed &&= ok;
+    lines.push(`  ${ok ? "ok  " : "FAIL"} ${what}: ${value}`);
+  };
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  page.setDefaultTimeout(10_000);
+  page.on("pageerror", (error) => expect("page error", error.message, () => false));
+  try {
+    const themes = check.themes();
+    await page.addInitScript(standIn, { themes, assets: ASSETS, applied: check.applied ? themes[0].id : null });
+    await page.goto(address);
+    await page.locator(".theme-card-select").first().waitFor();
+    await check.run(page, expect);
+  } catch (error) {
+    expect("could not finish", error.message, () => false);
+  }
+  await page.close();
+  console.log([check.name, ...lines, ""].join("\n"));
+  return passed;
+}
+
+const server = await createServer({
+  configFile: resolve(root, "vite.config.ts"),
+  root: resolve(root, "frontend"),
+  // Its own cache and port, so a running `npm run dev` is not disturbed.
+  cacheDir: resolve(root, "node_modules/.vite-check-load"),
+  server: { port: 5199, strictPort: false, hmr: false, watch: null },
+  logLevel: "error",
+});
+let browser;
+let failed = 0;
+try {
+  await server.listen();
+  browser = await launch();
+  const address = server.resolvedUrls.local[0];
+  // One after another: they measure rates, and would slow each other down.
+  for (const check of CHECKS) if (!(await runCheck(browser, address, check))) failed += 1;
+  console.log(failed ? `${failed} of ${CHECKS.length} checks failed.` : `All ${CHECKS.length} checks passed.`);
+} catch (error) {
+  failed += 1;
+  console.error(error.message);
+} finally {
+  await browser?.close();
+  await server.close();
+}
+process.exit(failed ? 1 : 0);
