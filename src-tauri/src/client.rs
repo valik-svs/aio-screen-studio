@@ -44,7 +44,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// The stream contract this build of the app expects from the daemon.
 /// It must match the daemons own STREAM_CONTRACT string.
-const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v12-video";
+const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v13-reconnect";
 
 pub struct DaemonClient {
     stream: Mutex<Option<TcpStream>>,

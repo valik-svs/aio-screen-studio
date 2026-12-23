@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -55,30 +55,64 @@ impl TelemetryConfig {
     }
 }
 
+/// Sensors are polled only while somebody reads them, and this long after.
+const IDLE_AFTER: Duration = Duration::from_secs(10);
+
+/// When the readings were last asked for.
+struct Demand {
+    last: Mutex<Instant>,
+    asked: Condvar,
+    idle_after: Duration,
+}
+
+impl Demand {
+    fn note(&self) {
+        *self.last.lock().unwrap() = Instant::now();
+        self.asked.notify_all();
+    }
+
+    /// Returns at once while the readings are in use, otherwise when they are
+    /// asked for again.
+    fn wait(&self) {
+        let last = self.last.lock().unwrap();
+        drop(self.asked.wait_while(last, |last| last.elapsed() > self.idle_after).unwrap());
+    }
+}
+
 pub struct Telemetry {
     snapshot: Arc<Mutex<TelemetrySnapshot>>,
     config: Arc<Mutex<TelemetryConfig>>,
+    demand: Arc<Demand>,
     _handle: Option<JoinHandle<()>>,
 }
 
 impl Telemetry {
     pub fn start() -> Telemetry {
+        Self::start_idling_after(IDLE_AFTER)
+    }
+
+    fn start_idling_after(idle_after: Duration) -> Telemetry {
+        let demand = Arc::new(Demand { last: Mutex::new(Instant::now()), asked: Condvar::new(), idle_after });
         let snapshot = Arc::new(Mutex::new(TelemetrySnapshot::default()));
         let config = Arc::new(Mutex::new(TelemetryConfig::sensible_defaults()));
         let snap = snapshot.clone();
         let cfg = config.clone();
+        let wanted = demand.clone();
         let handle = thread::Builder::new()
             .name("aio-telemetry".into())
-            .spawn(move || poll_loop(snap, cfg))
+            .spawn(move || poll_loop(snap, cfg, wanted))
             .ok();
         Telemetry {
             snapshot,
             config,
+            demand,
             _handle: handle,
         }
     }
 
+    /// The latest readings. After a pause the first ones are from before it.
     pub fn snapshot(&self) -> TelemetrySnapshot {
+        self.demand.note();
         self.snapshot.lock().unwrap().clone()
     }
 
@@ -87,13 +121,17 @@ impl Telemetry {
     }
 }
 
-fn poll_loop(snapshot: Arc<Mutex<TelemetrySnapshot>>, config: Arc<Mutex<TelemetryConfig>>) {
+fn poll_loop(snapshot: Arc<Mutex<TelemetrySnapshot>>, config: Arc<Mutex<TelemetryConfig>>, demand: Arc<Demand>) {
     let mut sys = System::new();
     let mut nvidia_cache: HashMap<String, f32> = HashMap::new();
     let mut last_nvidia = Instant::now() - Duration::from_secs(10);
     let mut cpu_temp = CpuTemp::new();
 
     loop {
+        demand.wait();
+        let cfg = config.lock().unwrap().clone();
+        let uses = |name: &str| cfg.sources.values().any(|source| source == name);
+
         // CPU usage: two refreshes with a gap for an accurate delta. Frequency is
         // populated separately (usage-only refresh leaves `frequency()` at 0).
         sys.refresh_cpu_usage();
@@ -111,16 +149,15 @@ fn poll_loop(snapshot: Arc<Mutex<TelemetrySnapshot>>, config: Arc<Mutex<Telemetr
 
         // NVIDIA GPU: subprocess spawn + GPU query is a real system hitch (~300ms),
         // so poll every 5s and cache — not every 2s.
-        if last_nvidia.elapsed() >= Duration::from_secs(5) {
+        if uses("nvidia-smi") && last_nvidia.elapsed() >= Duration::from_secs(5) {
             nvidia_cache = poll_nvidia_smi();
             last_nvidia = Instant::now();
         }
 
         let (active_app, app_category) = foreground_app();
 
-        let cfg = config.lock().unwrap().clone();
         let pawnio_vals: HashMap<String, f32> =
-            if cfg.sources.values().any(|source| source == "pawnio") {
+            if uses("pawnio") {
                 cpu_temp
                     .read()
                     .map(|t| ("cpu_temp".to_string(), t))
@@ -255,4 +292,31 @@ fn categorize(title: &str) -> String {
         }
     }
     "idle".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Once anything had asked for the sensors they were polled for the life of
+    /// the daemon, `nvidia-smi` every five seconds included.
+    #[test]
+    fn polling_stops_when_nobody_reads() {
+        let telemetry = Telemetry::start_idling_after(Duration::from_millis(500));
+        telemetry.set_config(TelemetryConfig::default());
+        // One round takes 0.8 s, so by now the last one has ended.
+        thread::sleep(Duration::from_millis(2000));
+        let mark = || telemetry.snapshot.lock().unwrap().active_app = "untouched".into();
+        let polled = || telemetry.snapshot.lock().unwrap().active_app != "untouched";
+        mark();
+        thread::sleep(Duration::from_millis(1500));
+        assert!(!polled(), "still polling with nobody reading");
+
+        telemetry.snapshot();
+        let began = Instant::now();
+        while !polled() {
+            assert!(began.elapsed() < Duration::from_secs(5), "reading did not start it again");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
 }

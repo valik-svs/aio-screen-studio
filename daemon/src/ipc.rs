@@ -4,8 +4,9 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -37,9 +38,19 @@ const CMD_STOP_THEME: u8 = 0x0d;
 // Daemon -> client
 const RESP: u8 = 0x81;
 
+/// Pause between attempts to find a lost panel again.
+const REVIVE_EVERY: Duration = Duration::from_secs(2);
+
 pub struct DaemonState {
     device: Arc<Mutex<Option<Device>>>,
     stream: Mutex<Option<StreamHandle>>,
+    /// Held while the panel is opened or a stream is started or stopped, so a
+    /// reconnect never undoes a command that came in meanwhile. Taken before
+    /// `stream` and `device`.
+    link: Mutex<()>,
+    reviving: AtomicBool,
+    /// What the user chose; a panel that comes back starts with it.
+    brightness: AtomicU8,
     telemetry: Mutex<Option<Telemetry>>,
     player: Mutex<Option<Player>>,
     pub audio: AudioCapture,
@@ -51,6 +62,9 @@ impl Default for DaemonState {
         Self {
             device: Arc::new(Mutex::new(None)),
             stream: Mutex::new(None),
+            link: Mutex::new(()),
+            reviving: AtomicBool::new(false),
+            brightness: AtomicU8::new(255),
             telemetry: Mutex::new(None),
             player: Mutex::new(None),
             audio: AudioCapture::default(),
@@ -72,7 +86,34 @@ impl DaemonState {
         self.telemetry.lock().unwrap().as_ref().map(|t| t.snapshot())
     }
 
-    pub fn send_frame(&self, rgba: Vec<u8>) {
+    /// Whether a frame sent now would reach the panel. When the panel was lost
+    /// this also starts looking for it; a stream that was stopped on request
+    /// stays stopped.
+    pub fn stream_ready(self: &Arc<Self>) -> bool {
+        let lost = match self.stream.lock().unwrap().as_ref() {
+            Some(handle) if handle.alive() => return true,
+            stream => stream.is_some(),
+        };
+        if lost && !self.reviving.swap(true, Ordering::Relaxed) {
+            let state = self.clone();
+            let started = std::thread::Builder::new().name("aio-reconnect".into()).spawn(move || {
+                match revive_stream(&state) {
+                    Ok(()) => eprintln!("[ipc] the panel is back"),
+                    Err(_) => std::thread::sleep(REVIVE_EVERY),
+                }
+                state.reviving.store(false, Ordering::Relaxed);
+            });
+            if started.is_err() {
+                self.reviving.store(false, Ordering::Relaxed);
+            }
+        }
+        false
+    }
+
+    pub fn send_frame(self: &Arc<Self>, rgba: Vec<u8>) {
+        if !self.stream_ready() {
+            return;
+        }
         if let Some(handle) = self.stream.lock().unwrap().as_ref() {
             handle.send_frame(rgba);
         }
@@ -174,9 +215,7 @@ fn dispatch(state: &Arc<DaemonState>, mtype: u8, payload: &[u8]) -> Option<serde
         }
         CMD_FRAME => {
             // fire-and-forget: no response for throughput
-            if let Some(handle) = state.stream.lock().unwrap().as_ref() {
-                handle.send_frame(payload.to_vec());
-            }
+            state.send_frame(payload.to_vec());
             return None;
         }
         CMD_FORCE_KEYFRAME => {
@@ -193,9 +232,7 @@ fn dispatch(state: &Arc<DaemonState>, mtype: u8, payload: &[u8]) -> Option<serde
         CMD_SHUTDOWN => {
             // Graceful: stop the encoder, release the device,
             // acknowledge, then signal the main loop to exit.
-            state.stop_player();
-            stop_stream(state);
-            *state.device.lock().unwrap() = None;
+            disconnect(state);
             state.shutdown.store(true, Ordering::Relaxed);
             Ok(json!(null))
         }
@@ -273,45 +310,40 @@ fn playing(state: &DaemonState) -> Option<String> {
     state.player.lock().unwrap().as_ref().map(|p| p.theme_id.clone())
 }
 
-fn ensure_connected(state: &DaemonState) -> Result<(), String> {
-    {
-        let guard = state.device.lock().unwrap();
-        if guard.is_some() {
-            return Ok(());
-        }
+/// Opens the panel unless it is open. The caller holds `state.link`.
+fn open_device(state: &DaemonState, port: Option<String>) -> Result<(), String> {
+    if state.device.lock().unwrap().is_some() {
+        return Ok(());
     }
-    let port = device::find_port().ok_or("No AIO device found (USB VID 1F3A). Connect the cooler and retry.")?;
+    let port = port
+        .or_else(device::find_port)
+        .ok_or("No AIO device found (USB VID 1F3A). Connect the cooler and retry.")?;
     let mut dev = Device::open(&port).map_err(|e| format!("open {port} failed: {e}"))?;
-    dev.init(255).map_err(|e| format!("init failed: {e}"))?;
+    dev.init(state.brightness.load(Ordering::Relaxed)).map_err(|e| format!("init failed: {e}"))?;
     *state.device.lock().unwrap() = Some(dev);
     Ok(())
 }
 
 fn connect(state: &DaemonState, port: Option<String>) -> Result<serde_json::Value, String> {
-    // Read the flag and release the lock before answering. snapshot() takes the
-    // same mutex, and std's Mutex is not reentrant: calling it while the guard
-    // below was still alive deadlocked the whole daemon, INFO included, the
-    // moment anything called connect twice.
-    let already_open = state.device.lock().unwrap().is_some();
-    if already_open {
-        return Ok(snapshot(state));
-    }
-    let port = port.or_else(device::find_port).ok_or("No AIO device found (USB VID 1F3A)")?;
-    let mut dev = Device::open(&port).map_err(|e| format!("open {port} failed: {e}"))?;
-    dev.init(255).map_err(|e| format!("init failed: {e}"))?;
-    *state.device.lock().unwrap() = Some(dev);
+    // snapshot() locks the device itself, and std's Mutex is not reentrant:
+    // answering while that lock was still held here deadlocked the whole
+    // daemon, INFO included, the moment anything called connect twice.
+    let _link = state.link.lock().unwrap();
+    open_device(state, port)?;
     Ok(snapshot(state))
 }
 
 fn disconnect(state: &DaemonState) {
     state.stop_player();
-    stop_stream(state);
+    let _link = state.link.lock().unwrap();
+    end_stream(state);
     *state.device.lock().unwrap() = None;
 }
 
 fn set_brightness(state: &DaemonState, v: u8) -> Result<u8, String> {
-    let v = v.min(255);
-    ensure_connected(state)?;
+    state.brightness.store(v, Ordering::Relaxed);
+    let _link = state.link.lock().unwrap();
+    open_device(state, None)?;
     let mut guard = state.device.lock().unwrap();
     let dev = guard.as_mut().ok_or("no device")?;
     dev.set_brightness(v).map_err(|e| e.to_string())?;
@@ -319,8 +351,25 @@ fn set_brightness(state: &DaemonState, v: u8) -> Result<u8, String> {
 }
 
 fn start_stream(state: &DaemonState, fps: u32, bitrate: u32) -> Result<(), String> {
-    ensure_connected(state)?;
-    stop_stream(state);
+    let _link = state.link.lock().unwrap();
+    begin_stream(state, fps, bitrate)
+}
+
+/// Starts the stream again after the panel was lost, once it answers.
+fn revive_stream(state: &DaemonState) -> Result<(), String> {
+    let _link = state.link.lock().unwrap();
+    let (fps, bitrate) = match state.stream.lock().unwrap().as_ref() {
+        Some(handle) if !handle.alive() => (handle.fps, handle.bitrate),
+        // Stopped or already started again by a command.
+        _ => return Ok(()),
+    };
+    begin_stream(state, fps, bitrate)
+}
+
+/// The caller holds `state.link`.
+fn begin_stream(state: &DaemonState, fps: u32, bitrate: u32) -> Result<(), String> {
+    open_device(state, None)?;
+    end_stream(state);
     let handle = StreamHandle::start(state.device.clone(), fps.max(1).min(60), bitrate.max(50_000))?;
     *state.stream.lock().unwrap() = Some(handle);
     Ok(())
@@ -336,7 +385,7 @@ fn play_theme(state: &Arc<DaemonState>, payload: &[u8]) -> Result<String, String
         return Err(format!("no theme at {}", dir.display()));
     }
     state.stop_player();
-    let running = state.stream.lock().unwrap().is_some();
+    let running = state.stream.lock().unwrap().as_ref().is_some_and(StreamHandle::alive);
     if !running {
         start_stream(state, crate::encoder::DEFAULT_FPS, crate::encoder::DEFAULT_BITRATE)?;
     }
@@ -347,6 +396,12 @@ fn play_theme(state: &Arc<DaemonState>, payload: &[u8]) -> Result<String, String
 }
 
 fn stop_stream(state: &DaemonState) {
+    let _link = state.link.lock().unwrap();
+    end_stream(state);
+}
+
+/// The caller holds `state.link`.
+fn end_stream(state: &DaemonState) {
     let mut s = state.stream.lock().unwrap();
     if let Some(mut st) = s.take() {
         st.stop();
@@ -399,5 +454,76 @@ mod tests {
         let value = connect(&state, None).expect("connect");
         assert_eq!(value["connected"], true);
         assert_eq!(value["port"], "COM-TEST");
+    }
+
+    fn wait_for(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+        let began = std::time::Instant::now();
+        while !done() {
+            assert!(began.elapsed() < limit, "{what}: not within {limit:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn frame() -> Vec<u8> {
+        vec![255; (SIZE * SIZE * 4) as usize]
+    }
+
+    /// A lost panel used to end the stream for good: the player went on drawing
+    /// for nobody, and playing the theme again answered "ok" to a dark panel.
+    #[test]
+    fn a_stream_comes_back_with_the_panel() {
+        let dir = std::env::temp_dir().join(format!("aio-reconnect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(crate::render::THEME_FILE), r#"{"id":"still","layers":[]}"#).unwrap();
+        let state = Arc::new(DaemonState::default());
+        let alive = || state.stream.lock().unwrap().as_ref().is_some_and(StreamHandle::alive);
+        let plug = || *state.device.lock().unwrap() = Some(Device::offline("COM-TEST"));
+        let unplug = || *state.device.lock().unwrap() = None;
+        let play = || play_theme(&state, json!({ "dir": dir }).to_string().as_bytes());
+
+        plug();
+        play().expect("play");
+        unplug();
+        wait_for("the stream ends", Duration::from_secs(3), || !alive());
+        plug();
+        wait_for("the player brings it back", Duration::from_secs(6), alive);
+
+        // Frames sent by the window bring it back too.
+        state.stop_player();
+        unplug();
+        wait_for("the stream ends again", Duration::from_secs(3), || {
+            // Without a picture to hold, a stream writes nothing to fail on.
+            if alive() {
+                dispatch(&state, CMD_FRAME, &frame());
+            }
+            !alive()
+        });
+        plug();
+        wait_for("frames bring it back", Duration::from_secs(6), || {
+            dispatch(&state, CMD_FRAME, &frame());
+            alive()
+        });
+
+        // Playing a theme does not trust a stream that has ended.
+        unplug();
+        wait_for("the stream ends once more", Duration::from_secs(3), || !alive());
+        plug();
+        play().expect("play again");
+        assert!(alive(), "a played theme has a stream");
+        disconnect(&state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Only a lost panel is looked for: after DISCONNECT the port has to stay
+    /// free for whatever the user disconnected it for.
+    #[test]
+    fn a_disconnected_panel_stays_disconnected() {
+        let state = Arc::new(DaemonState::default());
+        *state.device.lock().unwrap() = Some(Device::offline("COM-TEST"));
+        start_stream(&state, 30, 1_000_000).unwrap();
+        disconnect(&state);
+        dispatch(&state, CMD_FRAME, &frame());
+        assert!(!state.reviving.load(Ordering::Relaxed));
+        assert!(state.stream.lock().unwrap().is_none() && state.device.lock().unwrap().is_none());
     }
 }

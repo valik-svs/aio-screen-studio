@@ -22,6 +22,8 @@ pub struct StreamHandle {
     tx: SyncSender<StreamMsg>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    pub fps: u32,
+    pub bitrate: u32,
 }
 
 impl StreamHandle {
@@ -41,7 +43,15 @@ impl StreamHandle {
             tx,
             stop,
             handle: Some(handle),
+            fps,
+            bitrate,
         })
+    }
+
+    /// False once the panel was lost: the thread has ended or is about to, and
+    /// only a new stream shows anything again.
+    pub fn alive(&self) -> bool {
+        !self.stop.load(Ordering::Relaxed) && self.handle.as_ref().is_some_and(|h| !h.is_finished())
     }
 
     pub fn send_frame(&self, rgba: Vec<u8>) {

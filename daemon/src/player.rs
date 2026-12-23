@@ -15,6 +15,9 @@ use crate::render::{theme, AudioInput, History, Inputs, Renderer};
 /// an answer after three seconds, and would then draw over the daemon.
 const VIDEO_WAIT: Duration = Duration::from_millis(2000);
 
+/// How often a player without a panel checks whether it is back.
+const IDLE: Duration = Duration::from_millis(250);
+
 pub struct Player {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -61,7 +64,8 @@ fn run(state: Arc<DaemonState>, mut renderer: Renderer, fps: u32, stop: Arc<Atom
     let mut next = start;
     let mut history = History::new();
     let uses_audio = renderer.uses_audio();
-    if renderer.uses_telemetry() {
+    let uses_telemetry = renderer.uses_telemetry();
+    if uses_telemetry {
         state.ensure_telemetry();
     }
     let mut previous: Vec<u8> = Vec::new();
@@ -69,7 +73,15 @@ fn run(state: Arc<DaemonState>, mut renderer: Renderer, fps: u32, stop: Arc<Atom
     let mut last_sent: Option<Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
-        let telemetry = state.telemetry_snapshot();
+        if !state.stream_ready() {
+            // No panel to draw for. The picture is sent whole when it is back.
+            last_sent = None;
+            thread::sleep(IDLE);
+            next = Instant::now();
+            continue;
+        }
+        // Asked for only when shown: asking is what keeps the sensors polled.
+        let telemetry = if uses_telemetry { state.telemetry_snapshot() } else { None };
         history.record(telemetry.as_ref());
         let audio = if uses_audio {
             let level = state.audio.ensure_started();
