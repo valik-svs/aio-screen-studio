@@ -1,12 +1,11 @@
 name: Build installer
 
-# Every push and pull request builds the Windows installer and keeps it as a
-# workflow artifact. A tag such as v0.1.2 also publishes it as a GitHub Release.
+# Runs only for a release or by hand: everyday checks are local, see
+# docs/BUILD_RU.md. A tag such as v0.2.0 builds the installer and publishes it as
+# a GitHub Release; a manual run only keeps it as a workflow artifact.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:

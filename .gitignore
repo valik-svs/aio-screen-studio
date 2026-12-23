@@ -5,12 +5,11 @@ dist/
 .vite/
 .cache/
 
-# Rust build output. CI builds the daemon from source.
+# Rust build output.
 src-tauri/target/
 daemon/target/
 
-# Portable FFmpeg: too large for git. CI fetches it from the `deps` release;
-# tools/pack-ffmpeg.ps1 makes that zip.
+# Portable FFmpeg from older versions; the build no longer uses it.
 tools/ffmpeg/
 ffmpeg-*-win64.zip
 

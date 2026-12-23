@@ -89,6 +89,9 @@ Tauri простым хранилищем в памяти, поэтому ред
 
 ### Проверки
 
+Проверки перед отправкой в `main` идут локально, GitHub Actions для них не
+используется:
+
 ```bash
 npm run build                                              # tsc --noEmit и сборка Vite
 tools\cargo-with-msvc.cmd test --manifest-path daemon\Cargo.toml
@@ -108,7 +111,10 @@ tools\cargo-with-msvc.cmd test --manifest-path daemon\Cargo.toml -- --ignored --
 приложение и делает установщик NSIS. Обёртки MSVC там не нужны: на раннере
 Rust находит Visual Studio сам.
 
-- push в `main` и pull request — установщик в артефакте `installer` запуска;
+Сам он на push и pull request не запускается, только в двух случаях:
+
+- вручную (Actions → Build installer → Run workflow) — установщик в артефакте
+  `installer` запуска;
 - тег `vX.Y.Z` — ещё и релиз с установщиком. Тег должен совпадать с `version`
   в `src-tauri/tauri.conf.json`, иначе сборка остановится.
 
@@ -119,8 +125,9 @@ Rust находит Visual Studio сам.
 2. Обновить lock-файлы: `npm install --package-lock-only` и
    `tools\cargo-with-msvc.cmd update --workspace --manifest-path src-tauri\Cargo.toml`.
    CI собирает с `--locked` и упадёт, если `src-tauri/Cargo.lock` отстал.
-3. Закоммитить, дождаться зелёной сборки `main` и проверить установщик из
-   артефакта `installer` по `TEST_CHECKLIST_RU.md`.
+3. Закоммитить, прогнать проверки, собрать установщик локально и пройти с ним
+   `TEST_CHECKLIST_RU.md`. В сообщении коммита, на который ставится тег, не
+   должно быть `[skip ci]`: GitHub тогда пропустит и сборку релиза.
 4. `git tag v0.2.0` и `git push origin v0.2.0`. Релиз публикуется сразу, без
    черновика, с автоматически собранным описанием.
 5. Заменить описание своим: `gh release edit v0.2.0 --notes-file <файл>`.
