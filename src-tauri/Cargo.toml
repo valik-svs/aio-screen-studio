@@ -1,6 +1,6 @@
 [package]
 name = "aio-screen-studio"
-version = "0.1.1"
+version = "0.2.0"
 description = "AIO Screen Studio — Tauri frontend for the AIO Screen daemon (layer editor + device control over local IPC)"
 authors = ["AIO"]
 edition = "2021"

@@ -28,8 +28,21 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # OpenH264 silently falls back to plain C without NASM and then encodes
+      # several times slower. The runner image does not come with it.
+      - name: Install NASM
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          $nasm = "C:\Program Files\NASM"
+          & "$nasm\nasm.exe" -v
+          if ($LASTEXITCODE -ne 0) { throw "NASM is not installed" }
+          $nasm | Out-File -FilePath $env:GITHUB_PATH -Append
+
       - uses: Swatinem/rust-cache@v2
         with:
+          # Not the caches from before NASM: they hold the slow codec.
+          prefix-key: v1-rust-nasm
           workspaces: |
             daemon
             src-tauri
@@ -41,6 +54,9 @@ jobs:
           $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
           if ("v$version" -ne "${{ github.ref_name }}") {
             throw "Tag ${{ github.ref_name }} does not match tauri.conf.json version $version"
+          }
+          if (-not (Test-Path "docs/releases/${{ github.ref_name }}.md")) {
+            throw "No release text in docs/releases/${{ github.ref_name }}.md"
           }
 
       - name: Build the frontend
@@ -74,4 +90,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe
-          gh release create "${{ github.ref_name }}" $setup.FullName --title "${{ github.ref_name }}" --generate-notes
+          gh release create "${{ github.ref_name }}" $setup.FullName --title "${{ github.ref_name }}" --notes-file "docs/releases/${{ github.ref_name }}.md"

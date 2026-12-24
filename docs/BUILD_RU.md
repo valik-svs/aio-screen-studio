@@ -135,7 +135,8 @@ Rust находит Visual Studio сам.
 - вручную (Actions → Build installer → Run workflow) — установщик в артефакте
   `installer` запуска;
 - тег `vX.Y.Z` — ещё и релиз с установщиком. Тег должен совпадать с `version`
-  в `src-tauri/tauri.conf.json`, иначе сборка остановится.
+  в `src-tauri/tauri.conf.json`, а текст релиза лежать в `docs/releases/vX.Y.Z.md`,
+  иначе сборка остановится.
 
 Выпуск версии:
 
@@ -148,8 +149,7 @@ Rust находит Visual Studio сам.
    `TEST_CHECKLIST_RU.md`. В сообщении коммита, на который ставится тег, не
    должно быть `[skip ci]`: GitHub тогда пропустит и сборку релиза.
 4. `git tag v0.2.0` и `git push origin v0.2.0`. Релиз публикуется сразу, без
-   черновика, с автоматически собранным описанием.
-5. Заменить описание своим: `gh release edit v0.2.0 --notes-file <файл>`.
+   черновика, с текстом из `docs/releases/v0.2.0.md`.
 
 ### Установщик локально
 
