@@ -124,7 +124,7 @@ impl Telemetry {
 fn poll_loop(snapshot: Arc<Mutex<TelemetrySnapshot>>, config: Arc<Mutex<TelemetryConfig>>, demand: Arc<Demand>) {
     let mut sys = System::new();
     let mut nvidia_cache: HashMap<String, f32> = HashMap::new();
-    let mut last_nvidia = Instant::now() - Duration::from_secs(10);
+    let mut last_nvidia = Instant::now().checked_sub(Duration::from_secs(10)).unwrap_or_else(Instant::now);
     let mut cpu_temp = CpuTemp::new();
 
     loop {

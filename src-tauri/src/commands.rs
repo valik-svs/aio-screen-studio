@@ -171,23 +171,23 @@ fn replay_in_background(app: &tauri::AppHandle, theme_id: Option<String>) {
     });
 }
 
-/// Best-effort: tell the daemon to release the device on app exit.
+/// Best-effort: end the daemon, which releases the device, on app exit.
 pub fn cleanup_on_exit(state: &AppState) {
-    let _ = state.client.disconnect();
+    state.client.close();
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn detect(state: State<AppState>) -> Result<Option<String>, String> {
     let info = state.client.info()?;
     Ok(info.get("port").and_then(|p| p.as_str()).map(String::from))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn connect(state: State<AppState>, port: Option<String>) -> Result<serde_json::Value, String> {
     state.client.connect_device(port.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn disconnect(state: State<AppState>) -> Result<(), String> {
     state.client.disconnect().map(|_| ())
 }
@@ -200,17 +200,17 @@ pub async fn info(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
         .map_err(|error| error.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_brightness(state: State<AppState>, value: u8) -> Result<u8, String> {
     state.client.set_brightness(value)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_stream(state: State<AppState>, fps: u32, bitrate: u32) -> Result<(), String> {
     state.client.start_stream(fps, bitrate)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn stop_stream(state: State<AppState>) -> Result<(), String> {
     state.client.stop_stream()
 }
@@ -225,13 +225,13 @@ pub fn stream_frame(state: State<AppState>, request: Request) -> Result<(), Stri
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn force_keyframe(state: State<AppState>) -> Result<(), String> {
     state.client.force_keyframe()
 }
 
 /// Stop the daemon service entirely (releases the device and exits).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn stop_daemon(state: State<AppState>) -> Result<(), String> {
     state.client.shutdown_daemon()
 }
@@ -291,7 +291,7 @@ pub fn end_region_picker(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 /// Open, visible windows the capture layer can mirror.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_capture_windows() -> Vec<crate::capture::WindowInfo> {
     crate::capture::list_windows()
 }
@@ -321,13 +321,13 @@ pub fn get_audio_level(state: State<AppState>) -> crate::audio::AudioLevel {
 }
 
 /// Fetch the daemon's aggregated telemetry snapshot (real CPU/GPU values).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_telemetry(state: State<AppState>) -> Result<serde_json::Value, String> {
     state.client.get_telemetry()
 }
 
 /// Push the metric -> source mapping the frontend configured.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_telemetry_config(
     state: State<AppState>,
     config: serde_json::Value,
@@ -336,7 +336,7 @@ pub fn set_telemetry_config(
 }
 
 /// List locally saved editable themes. This never contacts the LCD daemon.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_themes(app: tauri::AppHandle) -> Result<Vec<theme_store::ThemeSummary>, String> {
     theme_store::list(&app)
 }
@@ -353,14 +353,14 @@ pub fn create_empty_theme(
 
 /// Load one locally saved ThemeDocument v1. This is strictly read-only and
 /// never contacts the LCD daemon.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_theme(app: tauri::AppHandle, id: String) -> Result<theme_store::ThemeDocument, String> {
     theme_store::load(&app, &id)
 }
 
 /// Atomically replace one existing local ThemeDocument v1. When the daemon is
 /// drawing this very theme it reloads it, so the panel shows what was saved.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_theme(
     app: tauri::AppHandle,
     document: theme_store::ThemeDocument,
@@ -432,7 +432,7 @@ pub async fn import_theme(
 }
 
 /// Save an imported media asset directly into the theme's local storage directory.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_theme_asset(
     app: tauri::AppHandle,
     theme_id: String,
@@ -445,7 +445,7 @@ pub fn save_theme_asset(
 }
 
 /// A cached picture of a layer that cannot change, or null when there is none.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_baked_layer(
     app: tauri::AppHandle,
     theme_id: String,
@@ -455,7 +455,7 @@ pub fn read_baked_layer(
 }
 
 /// Stores a baked layer, dropping whatever was cached for that layer before.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn write_baked_layer(
     app: tauri::AppHandle,
     theme_id: String,
@@ -467,13 +467,13 @@ pub fn write_baked_layer(
 }
 
 /// Throws away every cached layer picture for a theme.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_baked_layers(app: tauri::AppHandle, theme_id: String) -> Result<(), String> {
     theme_store::clear_bakes(&app, &theme_id)
 }
 
 /// Read an asset file from the theme's local storage directory.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_theme_asset(
     app: tauri::AppHandle,
     theme_id: String,

@@ -22,8 +22,6 @@ pub struct StreamHandle {
     tx: SyncSender<StreamMsg>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
-    pub fps: u32,
-    pub bitrate: u32,
 }
 
 impl StreamHandle {
@@ -43,8 +41,6 @@ impl StreamHandle {
             tx,
             stop,
             handle: Some(handle),
-            fps,
-            bitrate,
         })
     }
 

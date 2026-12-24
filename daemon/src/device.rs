@@ -10,6 +10,11 @@ use crate::protocol;
 pub const AIO_VID: u16 = 0x1F3A;
 pub const SIZE: u32 = 320;
 
+/// How long the panel may take to accept what is written to it.
+const WRITE_LIMIT: Duration = Duration::from_millis(1000);
+/// The pause that ends an answer from the panel.
+const READ_PAUSE: Duration = Duration::from_millis(100);
+
 pub fn find_port() -> Option<String> {
     for p in available_ports().ok()? {
         if let SerialPortType::UsbPort(info) = p.port_type {
@@ -47,9 +52,9 @@ impl Device {
     pub fn open(name: &str) -> std::io::Result<Self> {
         let mut p = serialport::new(name, 9600)
             // Long timeout: frame writes are a few KB over USB; a short timeout would
-            // truncate a frame mid-write and crash the dumb decoder. Reads are bounded
-            // separately by read_raw's own deadline.
-            .timeout(Duration::from_millis(1000))
+            // truncate a frame mid-write and crash the dumb decoder. Reads set
+            // their own.
+            .timeout(WRITE_LIMIT)
             .open()?;
         let _ = p.set_baud_rate(1_000_000);
         std::thread::sleep(Duration::from_millis(60));
@@ -69,7 +74,18 @@ impl Device {
     fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
         if let Some(p) = self.port.as_mut() {
             p.write_all(data)?;
-            p.flush()?;
+            // Wait for the queue to drain, which paces the stream, but not with
+            // `flush`: on Windows that is FlushFileBuffers, which ignores the
+            // time-out and never returns if the panel stops reading. Every
+            // command would then hang behind the lock on the device.
+            let deadline = Instant::now() + WRITE_LIMIT;
+            while p.bytes_to_write()? > 0 {
+                if Instant::now() >= deadline {
+                    let _ = p.clear(ClearBuffer::Output);
+                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the panel stopped reading"));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         Ok(())
     }
@@ -102,6 +118,7 @@ impl Device {
             return Vec::new();
         };
         let _ = p.clear(ClearBuffer::Input);
+        let _ = p.set_timeout(READ_PAUSE);
         let deadline = Instant::now() + timeout;
         let mut buf = Vec::new();
         let mut chunk = [0u8; 64];
@@ -113,9 +130,12 @@ impl Device {
                     }
                 }
                 Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                // Nothing for a moment: the answer is over, or has not begun.
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut && buf.is_empty() => {}
                 Err(_) => break,
             }
         }
+        let _ = p.set_timeout(WRITE_LIMIT);
         buf
     }
 

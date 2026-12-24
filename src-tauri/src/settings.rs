@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 const SETTINGS_FILE: &str = "settings.json";
+/// Marks a start made by Windows at logon. Only that one may go straight to the
+/// tray: someone who opens the app by hand wants to see it.
+pub const FROM_WINDOWS: &str = "--minimised";
 const RUN_VALUE_NAME: &str = "AIO Screen Studio";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -109,6 +112,16 @@ pub fn save(app: &AppHandle, settings: Settings) -> Result<Settings, String> {
     Ok(settings)
 }
 
+/// Rewrites the startup entry when it is on: the app may have moved, and
+/// versions before 0.2 left out `FROM_WINDOWS`.
+pub fn refresh_autostart(app: &AppHandle) {
+    if load(app).autostart {
+        if let Err(error) = apply_autostart(true) {
+            crate::diagnostics::record(app, "autostart.failed", &error);
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn apply_autostart(enabled: bool) -> Result<(), String> {
     use windows::core::{w, PCWSTR};
@@ -118,7 +131,7 @@ fn apply_autostart(enabled: bool) -> Result<(), String> {
     };
 
     let exe = std::env::current_exe().map_err(|error| format!("Cannot find the executable: {error}"))?;
-    let command = format!("\"{}\"", exe.display());
+    let command = format!("\"{}\" {FROM_WINDOWS}", exe.display());
 
     unsafe {
         let mut key = HKEY::default();

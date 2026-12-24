@@ -9,7 +9,9 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::daemon_process::DaemonProcess;
 
 const MAGIC: [u8; 2] = [0x5A, 0xA5];
 
@@ -33,23 +35,38 @@ const DAEMON_ADDR: &str = "127.0.0.1:8848";
 fn open_stream() -> std::io::Result<TcpStream> {
     let addr: SocketAddr = DAEMON_ADDR.parse().expect("valid daemon address");
     let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
-    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_read_timeout(Some(ANSWER))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     stream.set_nodelay(true)?;
     Ok(stream)
 }
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
+/// How long a request may take. A theme is loaded, fonts and videos included,
+/// before the daemon accepts it.
+const ANSWER: Duration = Duration::from_secs(3);
+const ANSWER_TO_PLAY: Duration = Duration::from_secs(10);
+/// How long a daemon just started may take to listen.
+const STARTUP: Duration = Duration::from_secs(4);
 
 /// The stream contract this build of the app expects from the daemon.
 /// It must match the daemons own STREAM_CONTRACT string.
-const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v13-reconnect";
+const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v14-background-open";
 
 pub struct DaemonClient {
     stream: Mutex<Option<TcpStream>>,
     /// The version handshake runs once per app run.
     contract_checked: AtomicBool,
+    pub process: DaemonProcess,
+    /// The app is exiting: nothing starts the daemon again.
+    closing: AtomicBool,
+}
+
+/// Why a theme is not playing.
+pub enum PlayError {
+    /// The daemon answered that it cannot draw this one.
+    Refused(String),
+    /// There was no answer, which says nothing about the theme.
+    Unreachable(String),
 }
 
 impl Default for DaemonClient {
@@ -63,6 +80,8 @@ impl DaemonClient {
         Self {
             stream: Mutex::new(None),
             contract_checked: AtomicBool::new(false),
+            process: DaemonProcess::default(),
+            closing: AtomicBool::new(false),
         }
     }
 
@@ -71,33 +90,26 @@ impl DaemonClient {
         if guard.is_some() {
             return Ok(());
         }
-        match open_stream() {
-            Ok(s) => {
-                let _ = s.set_nodelay(true);
-                *guard = Some(s);
-                Ok(())
-            }
-            Err(first_err) => {
-                // Daemon not running — spawn it (hidden), wait for it to bind, retry.
-                if spawn_daemon() {
-                    std::thread::sleep(std::time::Duration::from_millis(700));
+        if self.closing.load(Ordering::Relaxed) {
+            return Err("The app is closing".into());
+        }
+        let stream = match open_stream() {
+            Ok(stream) => stream,
+            Err(first) => {
+                // Daemon not running: start it and wait for it to listen.
+                self.process.start()?;
+                let deadline = Instant::now() + STARTUP;
+                loop {
                     match open_stream() {
-                        Ok(s) => {
-                            let _ = s.set_nodelay(true);
-                            *guard = Some(s);
-                            Ok(())
-                        }
-                        Err(_) => Err(format!(
-                            "AIO daemon failed to start at {DAEMON_ADDR} ({first_err})"
-                        )),
+                        Ok(stream) => break stream,
+                        Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                        Err(_) => return Err(format!("AIO daemon failed to start at {DAEMON_ADDR} ({first})")),
                     }
-                } else {
-                    Err(format!(
-                        "Cannot reach the AIO daemon at {DAEMON_ADDR} ({first_err})"
-                    ))
                 }
             }
-        }
+        };
+        *guard = Some(stream);
+        Ok(())
     }
 
     /// Replaces a daemon that speaks an older stream contract.
@@ -126,12 +138,24 @@ impl DaemonClient {
 
     /// Send a command and read its JSON response.
     fn request(&self, mtype: u8, payload: &[u8]) -> Result<serde_json::Value, String> {
+        self.ask(mtype, payload, ANSWER)?
+    }
+
+    /// The outer error is a daemon that did not answer, the inner one its refusal.
+    fn ask(&self, mtype: u8, payload: &[u8], limit: Duration) -> Result<Result<serde_json::Value, String>, String> {
         self.ensure_connected()?;
         let mut guard = self.stream.lock().unwrap();
         let response = (|| {
             let stream = guard.as_mut().ok_or("daemon disconnected")?;
             write_frame(stream, mtype, payload).map_err(|e| e.to_string())?;
-            read_frame(stream).map_err(|e| e.to_string())
+            if limit == ANSWER {
+                return read_frame(stream).map_err(|e| e.to_string());
+            }
+            let usual = stream.read_timeout().unwrap_or(Some(ANSWER));
+            let _ = stream.set_read_timeout(Some(limit));
+            let answer = read_frame(stream).map_err(|e| e.to_string());
+            let _ = stream.set_read_timeout(usual);
+            answer
         })();
         let (resp_type, resp_payload) = match response {
             Ok(response) => response,
@@ -147,7 +171,7 @@ impl DaemonClient {
         }
         let v: serde_json::Value =
             serde_json::from_slice(&resp_payload).map_err(|e| format!("bad response: {e}"))?;
-        if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+        Ok(if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
             Ok(v.get("data").cloned().unwrap_or(serde_json::Value::Null))
         } else {
             Err(v
@@ -155,7 +179,7 @@ impl DaemonClient {
                 .and_then(|x| x.as_str())
                 .unwrap_or("daemon error")
                 .to_string())
-        }
+        })
     }
 
     /// Send a fire-and-forget message (used for raw frames — no response).
@@ -163,7 +187,11 @@ impl DaemonClient {
         self.ensure_connected()?;
         let mut guard = self.stream.lock().unwrap();
         let stream = guard.as_mut().ok_or("daemon disconnected")?;
-        write_frame(stream, mtype, payload).map_err(|e| e.to_string())
+        write_frame(stream, mtype, payload).map_err(|e| {
+            // Part of the frame may have gone out; nothing sent after it would be understood.
+            *guard = None;
+            e.to_string()
+        })
     }
 
     // ---- typed wrappers ----
@@ -219,20 +247,41 @@ impl DaemonClient {
         Ok(())
     }
 
+    /// Ends the daemon as the app exits, if one is running. Starting one only to
+    /// end it would hold up the exit, and the shutdown of Windows with it.
+    pub fn close(&self) {
+        self.closing.store(true, Ordering::Relaxed);
+        {
+            let mut guard = self.stream.lock().unwrap();
+            if guard.is_none() {
+                *guard = open_stream().ok();
+            }
+            if guard.is_none() {
+                return;
+            }
+        }
+        let _ = self.shutdown_daemon();
+    }
+
     /// Has the daemon draw a saved theme on its own, with no frames from here.
     /// Fails for a theme it cannot draw (a screen capture layer, or a video
     /// this Windows has no decoder for), and then the app draws it instead.
-    pub fn play_theme(&self, dir: &std::path::Path, rotation: u32, language: &str) -> Result<(), String> {
+    pub fn play_theme(&self, dir: &std::path::Path, settings: &crate::settings::Settings) -> Result<(), PlayError> {
         // The contract check runs on INFO. Without it a daemon left over from a
         // build that has no player would only answer "unknown command".
         let _ = self.info();
         let payload = serde_json::to_vec(&serde_json::json!({
             "dir": dir.to_string_lossy(),
-            "rotation": rotation,
-            "language": language,
+            "rotation": settings.display_rotation,
+            "language": settings.language,
+            "brightness": settings.brightness,
         }))
         .unwrap();
-        self.request(CMD_PLAY_THEME, &payload).map(|_| ())
+        match self.ask(CMD_PLAY_THEME, &payload, ANSWER_TO_PLAY) {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(reason)) => Err(PlayError::Refused(reason)),
+            Err(reason) => Err(PlayError::Unreachable(reason)),
+        }
     }
 
     /// Stops the daemon's own drawing; the stream stays up for frames from here.
@@ -286,55 +335,6 @@ fn read_frame(r: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
     Ok((mtype, payload))
 }
 
-/// Spawn the daemon as a hidden background process. Returns true if spawned.
-fn spawn_daemon() -> bool {
-    for path in daemon_candidates() {
-        if !path.exists() {
-            continue;
-        }
-        let mut cmd = std::process::Command::new(&path);
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        if cmd.spawn().is_ok() {
-            return true;
-        }
-    }
-    false
-}
-
-fn daemon_candidates() -> Vec<std::path::PathBuf> {
-    let mut v = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        // 1. Installed layout: bundled as a Tauri resource, or beside the app.
-        if let Some(dir) = exe.parent() {
-            v.push(dir.join("resources/aio-screen-daemon.exe"));
-            v.push(dir.join("aio-screen-daemon.exe"));
-        }
-        // 2. Dev layout: <project>/daemon/target/release/aio-screen-daemon.exe
-        //    exe is at <project>/src-tauri/target/release/aio-screen-studio.exe
-        let mut project = exe.clone();
-        for _ in 0..4 {
-            project.pop(); // release -> target -> src-tauri -> project root
-        }
-        project.push("daemon");
-        project.push("target");
-        project.push("release");
-        project.push("aio-screen-daemon.exe");
-        v.push(project);
-    }
-    // 3. Relative to cwd.
-    v.push(std::path::PathBuf::from(
-        "daemon/target/release/aio-screen-daemon.exe",
-    ));
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,7 +352,7 @@ mod tests {
         (
             DaemonClient {
                 stream: Mutex::new(Some(socket)),
-                contract_checked: AtomicBool::new(false),
+                ..DaemonClient::new()
             },
             worker,
         )

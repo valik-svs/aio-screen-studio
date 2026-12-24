@@ -31,6 +31,8 @@ imagesize = { version = "0.15.0", default-features = false, features = ["png", "
 [target.'cfg(windows)'.dependencies]
 # The system open and save dialogs for theme files.
 rfd = { version = "0.18.0", default-features = false }
+# The last version for Tauri before 2.12: a newer one pulls a new Tauri in.
+tauri-plugin-single-instance = "=2.4.5"
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",

@@ -17,7 +17,7 @@ const MAIN: &str = "main";
 /// A hidden window has work only when it draws the panel itself: the editor's
 /// live preview, or a theme the daemon cannot draw.
 pub fn needed(_app: &tauri::AppHandle, playback: &PlaybackState) -> bool {
-    playback.previewing || (playback.applied.is_some() && !playback.daemon && !playback.paused)
+    playback.previewing || (playback.applied.is_some() && !playback.daemon && !playback.retry && !playback.paused)
 }
 
 pub fn has_unsaved_work(app: &tauri::AppHandle) -> bool {

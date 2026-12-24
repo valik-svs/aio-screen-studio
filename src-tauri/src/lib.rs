@@ -2,6 +2,7 @@ mod client;
 mod audio;
 mod capture;
 mod commands;
+mod daemon_process;
 mod diagnostics;
 mod fonts;
 mod theme_archive;
@@ -9,6 +10,7 @@ mod theme_store;
 mod playback;
 mod region_picker;
 mod settings;
+mod supervisor;
 mod window;
 
 use tauri::{
@@ -64,7 +66,16 @@ fn show_main(app: &tauri::AppHandle) {
 }
 
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // First of all plugins: a second copy must end before it does anything. Two
+    // would both feed the panel, and either one's Exit would blank it.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        if !args.iter().any(|arg| arg == settings::FROM_WINDOWS) {
+            show_main(app);
+        }
+    }));
+    let app = builder
         .manage(commands::AppState::default())
         .manage(region_picker::PickerWindowState::default())
         .invoke_handler(tauri::generate_handler![
@@ -179,12 +190,20 @@ pub fn run() {
             diagnostics::record(app.handle(), "app.start", env!("CARGO_PKG_VERSION"));
 
             let show_for_test = cfg!(debug_assertions);
-            if settings::load(app.handle()).start_minimised && !show_for_test {
+            settings::refresh_autostart(app.handle());
+            let from_windows = std::env::args().any(|arg| arg == settings::FROM_WINDOWS);
+            if from_windows && settings::load(app.handle()).start_minimised && !show_for_test {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                     let _ = window.emit("main-window-closed", ());
                 }
             }
+
+            if let Ok(directory) = app.path().app_data_dir() {
+                let _ = std::fs::create_dir_all(&directory);
+                app.state::<commands::AppState>().client.process.log_to(directory);
+            }
+            supervisor::start(app.handle());
 
             let handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {

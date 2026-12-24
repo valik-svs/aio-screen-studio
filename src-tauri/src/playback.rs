@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
+use crate::client::PlayError;
 use crate::commands::AppState;
 
 const FRAME_BYTES: usize = 320 * 320 * 4;
@@ -22,6 +23,11 @@ pub struct PlaybackState {
     /// The daemon is drawing the applied theme by itself. While it is, the app
     /// sends no frames and its own render loop stands down.
     pub daemon: bool,
+    /// The daemon could not be reached to draw the theme, so it is asked again.
+    /// The window would be of no use meanwhile: its frames go to the daemon too.
+    pub retry: bool,
+    /// When a daemon died drawing, to tell a theme that kills it from bad luck.
+    pub deaths: Vec<std::time::Instant>,
 }
 
 /// What the window needs to know about the panel: which theme is applied and
@@ -109,12 +115,14 @@ fn state_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
 fn play_in_daemon(app: &tauri::AppHandle, state: &AppState, playback: &mut PlaybackState) -> bool {
     let Some(theme_id) = playback.applied.as_ref().map(|frame| frame.theme_id.clone()) else {
         playback.daemon = false;
+        playback.retry = false;
         return false;
     };
     let settings = crate::settings::load(app);
-    let rotation = settings.display_rotation;
     let played = crate::theme_store::theme_dir(app, &theme_id)
-        .and_then(|dir| state.client.play_theme(&dir, rotation, &settings.language));
+        .map_err(PlayError::Refused)
+        .and_then(|dir| state.client.play_theme(&dir, &settings));
+    playback.retry = matches!(played, Err(PlayError::Unreachable(_)));
     match played {
         Ok(()) => {
             // The daemon starts the encoder itself when none is running.
@@ -123,7 +131,7 @@ fn play_in_daemon(app: &tauri::AppHandle, state: &AppState, playback: &mut Playb
             crate::diagnostics::record(app, "daemon.play", &theme_id);
             true
         }
-        Err(error) => {
+        Err(PlayError::Refused(error) | PlayError::Unreachable(error)) => {
             playback.daemon = false;
             crate::diagnostics::record(app, "daemon.play.fallback", &error);
             false
@@ -239,6 +247,51 @@ pub fn replay(app: &tauri::AppHandle, theme_id: Option<&str>) -> Result<(), Stri
     Ok(())
 }
 
+/// Themes that ended the daemon this often within `DEATHS_WITHIN` are left to the window.
+const DEATHS: usize = 3;
+const DEATHS_WITHIN: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Puts the applied theme back when the daemon is not drawing it: a new one
+/// after a crash (`replaced`), or one that could not be reached before.
+pub fn recover(app: &tauri::AppHandle, replaced: bool) {
+    let state = app.state::<AppState>();
+    let Ok(mut output) = state.playback.lock() else { return };
+    if replaced {
+        // The new daemon has no stream, and frames sent without one are lost.
+        output.streaming = false;
+        output.deaths.retain(|at| at.elapsed() < DEATHS_WITHIN);
+        output.deaths.push(std::time::Instant::now());
+        if output.paused {
+            let _ = send_locked(&state, &mut output, &black_frame());
+        }
+    }
+    let Some(theme_id) = output.applied.as_ref().map(|frame| frame.theme_id.clone()) else { return };
+    if output.paused || output.previewing || !(output.daemon || output.retry) {
+        return;
+    }
+    // Asked with the lock held, so a theme applied just now is not mistaken for a lost one.
+    let Ok(info) = state.client.info() else { return };
+    if info.get("playing").and_then(|id| id.as_str()) == Some(theme_id.as_str()) {
+        if output.retry {
+            // Accepted after all, only too late for the answer.
+            output.retry = false;
+            output.daemon = true;
+            output.streaming = true;
+            notify(app, &output);
+        }
+        return;
+    }
+    if replaced && output.deaths.len() >= DEATHS {
+        crate::diagnostics::record(app, "daemon.gave_up", &theme_id);
+        output.daemon = false;
+        output.retry = false;
+    } else {
+        crate::diagnostics::record(app, "daemon.recover", &theme_id);
+        play_in_daemon(app, &state, &mut output);
+    }
+    notify(app, &output);
+}
+
 /// Blanks the panel and forgets what was applied.
 ///
 /// Deleting the applied theme used to clear only the app's own state, so the
@@ -250,6 +303,7 @@ pub fn clear(app: &tauri::AppHandle) -> Result<(), String> {
     stop_daemon_player(&state, &mut output);
     send_locked(&state, &mut output, &black_frame())?;
     output.applied = None;
+    output.retry = false;
     output.previewing = false;
     output.paused = false;
     // Drop the startup frame too, or the deleted theme returns after a restart.

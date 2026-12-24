@@ -50,7 +50,10 @@ fn main() {
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            Err(e) => eprintln!("[daemon] accept failed: {e}"),
+            Err(e) => {
+                eprintln!("[daemon] accept failed: {e}");
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
     }
 }

@@ -49,6 +49,11 @@ pub struct DaemonState {
     /// `stream` and `device`.
     link: Mutex<()>,
     reviving: AtomicBool,
+    /// Frames a second and bitrate of the stream that ought to run, whether or
+    /// not there is a panel for it now. Empty after a stop on request.
+    wanted: Mutex<Option<(u32, u32)>>,
+    /// The last INFO about the panel, for while a write holds the device.
+    last_info: Mutex<Option<serde_json::Value>>,
     /// What the user chose; a panel that comes back starts with it.
     brightness: AtomicU8,
     telemetry: Mutex<Option<Telemetry>>,
@@ -64,6 +69,8 @@ impl Default for DaemonState {
             stream: Mutex::new(None),
             link: Mutex::new(()),
             reviving: AtomicBool::new(false),
+            wanted: Mutex::new(None),
+            last_info: Mutex::new(None),
             brightness: AtomicU8::new(255),
             telemetry: Mutex::new(None),
             player: Mutex::new(None),
@@ -86,19 +93,19 @@ impl DaemonState {
         self.telemetry.lock().unwrap().as_ref().map(|t| t.snapshot())
     }
 
-    /// Whether a frame sent now would reach the panel. When the panel was lost
-    /// this also starts looking for it; a stream that was stopped on request
-    /// stays stopped.
+    /// Whether a frame sent now would reach the panel. When it would not, this
+    /// also starts looking for the panel in the background, unless the stream
+    /// was stopped on request.
     pub fn stream_ready(self: &Arc<Self>) -> bool {
-        let lost = match self.stream.lock().unwrap().as_ref() {
-            Some(handle) if handle.alive() => return true,
-            stream => stream.is_some(),
-        };
-        if lost && !self.reviving.swap(true, Ordering::Relaxed) {
+        if self.stream.lock().unwrap().as_ref().is_some_and(StreamHandle::alive) {
+            return true;
+        }
+        let wanted = self.wanted.lock().unwrap().is_some();
+        if wanted && !self.reviving.swap(true, Ordering::Relaxed) {
             let state = self.clone();
             let started = std::thread::Builder::new().name("aio-reconnect".into()).spawn(move || {
                 match revive_stream(&state) {
-                    Ok(()) => eprintln!("[ipc] the panel is back"),
+                    Ok(()) => eprintln!("[ipc] the panel is open"),
                     Err(_) => std::thread::sleep(REVIVE_EVERY),
                 }
                 state.reviving.store(false, Ordering::Relaxed);
@@ -279,9 +286,29 @@ fn parse_start(payload: &[u8]) -> (u32, u32) {
 // ---------------------------------------------------------------------------
 
 fn snapshot(state: &DaemonState) -> serde_json::Value {
-    let guard = state.device.lock().unwrap();
-    match guard.as_ref() {
+    let playing = playing(state);
+    // A write to the panel may hold the device for a second or two. The app
+    // takes a daemon that does not answer for a dead one.
+    let mut tries = 0;
+    let guard = loop {
+        match state.device.try_lock() {
+            Ok(guard) => break guard,
+            Err(_) if tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            Err(_) => match state.last_info.lock().unwrap().clone() {
+                Some(mut info) => {
+                    info["playing"] = json!(playing);
+                    return info;
+                }
+                None => break state.device.lock().unwrap(),
+            },
+        }
+    };
+    let info = match guard.as_ref() {
         Some(d) => json!({
+            "pid": std::process::id(),
             "daemon_version": env!("CARGO_PKG_VERSION"),
             "stream_contract": crate::encoder::STREAM_CONTRACT,
             "connected": true,
@@ -290,9 +317,10 @@ fn snapshot(state: &DaemonState) -> serde_json::Value {
             "width": d.resolution.map(|r| r.0).unwrap_or(SIZE),
             "height": d.resolution.map(|r| r.1).unwrap_or(SIZE),
             "brightness": d.brightness,
-            "playing": playing(state),
+            "playing": playing,
         }),
         None => json!({
+            "pid": std::process::id(),
             "daemon_version": env!("CARGO_PKG_VERSION"),
             "stream_contract": crate::encoder::STREAM_CONTRACT,
             "connected": false,
@@ -301,9 +329,11 @@ fn snapshot(state: &DaemonState) -> serde_json::Value {
             "width": SIZE,
             "height": SIZE,
             "brightness": 255,
-            "playing": playing(state),
+            "playing": playing,
         }),
-    }
+    };
+    *state.last_info.lock().unwrap() = Some(info.clone());
+    info
 }
 
 fn playing(state: &DaemonState) -> Option<String> {
@@ -336,6 +366,7 @@ fn connect(state: &DaemonState, port: Option<String>) -> Result<serde_json::Valu
 fn disconnect(state: &DaemonState) {
     state.stop_player();
     let _link = state.link.lock().unwrap();
+    *state.wanted.lock().unwrap() = None;
     end_stream(state);
     *state.device.lock().unwrap() = None;
 }
@@ -355,14 +386,14 @@ fn start_stream(state: &DaemonState, fps: u32, bitrate: u32) -> Result<(), Strin
     begin_stream(state, fps, bitrate)
 }
 
-/// Starts the stream again after the panel was lost, once it answers.
+/// Starts the stream that ought to run, once the panel answers.
 fn revive_stream(state: &DaemonState) -> Result<(), String> {
     let _link = state.link.lock().unwrap();
-    let (fps, bitrate) = match state.stream.lock().unwrap().as_ref() {
-        Some(handle) if !handle.alive() => (handle.fps, handle.bitrate),
-        // Stopped or already started again by a command.
-        _ => return Ok(()),
-    };
+    if state.stream.lock().unwrap().as_ref().is_some_and(StreamHandle::alive) {
+        return Ok(());
+    }
+    // Stopped by a command meanwhile.
+    let Some((fps, bitrate)) = *state.wanted.lock().unwrap() else { return Ok(()) };
     begin_stream(state, fps, bitrate)
 }
 
@@ -372,6 +403,7 @@ fn begin_stream(state: &DaemonState, fps: u32, bitrate: u32) -> Result<(), Strin
     end_stream(state);
     let handle = StreamHandle::start(state.device.clone(), fps.max(1).min(60), bitrate.max(50_000))?;
     *state.stream.lock().unwrap() = Some(handle);
+    *state.wanted.lock().unwrap() = Some((fps, bitrate));
     Ok(())
 }
 
@@ -380,15 +412,22 @@ fn play_theme(state: &Arc<DaemonState>, payload: &[u8]) -> Result<String, String
     let dir = v.get("dir").and_then(|d| d.as_str()).ok_or("dir is required")?;
     let rotation = v.get("rotation").and_then(|r| r.as_u64()).unwrap_or(0) as u16;
     let language = crate::render::Language::from_code(v.get("language").and_then(|l| l.as_str()).unwrap_or("en"));
+    let brightness = v.get("brightness").and_then(|b| b.as_u64()).map(|b| b.min(255) as u8);
     let dir = std::path::PathBuf::from(dir);
     if !dir.is_absolute() || !dir.join(crate::render::THEME_FILE).is_file() {
         return Err(format!("no theme at {}", dir.display()));
     }
     state.stop_player();
-    let running = state.stream.lock().unwrap().as_ref().is_some_and(StreamHandle::alive);
-    if !running {
-        start_stream(state, crate::encoder::DEFAULT_FPS, crate::encoder::DEFAULT_BITRATE)?;
+    if let Some(value) = brightness {
+        state.brightness.store(value, Ordering::Relaxed);
+        // A panel that is not open yet gets it on opening.
+        if let Some(dev) = state.device.lock().unwrap().as_mut().filter(|dev| dev.brightness != value) {
+            let _ = dev.set_brightness(value);
+        }
     }
+    // The answer does not wait for the panel: opening one takes a second or
+    // more, and there may be none yet. The player looks for it by itself.
+    state.wanted.lock().unwrap().get_or_insert((crate::encoder::DEFAULT_FPS, crate::encoder::DEFAULT_BITRATE));
     let player = Player::start(state.clone(), dir, rotation, language, crate::encoder::DEFAULT_FPS)?;
     let id = player.theme_id.clone();
     *state.player.lock().unwrap() = Some(player);
@@ -397,10 +436,12 @@ fn play_theme(state: &Arc<DaemonState>, payload: &[u8]) -> Result<String, String
 
 fn stop_stream(state: &DaemonState) {
     let _link = state.link.lock().unwrap();
+    *state.wanted.lock().unwrap() = None;
     end_stream(state);
 }
 
-/// The caller holds `state.link`.
+/// Ends the stream; one that is wanted comes back by itself. The caller holds
+/// `state.link`.
 fn end_stream(state: &DaemonState) {
     let mut s = state.stream.lock().unwrap();
     if let Some(mut st) = s.take() {
@@ -509,9 +550,42 @@ mod tests {
         wait_for("the stream ends once more", Duration::from_secs(3), || !alive());
         plug();
         play().expect("play again");
-        assert!(alive(), "a played theme has a stream");
+        wait_for("a played theme has a stream", Duration::from_secs(6), alive);
         disconnect(&state);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// At logon the panel may come up after the app. Playing used to fail then,
+    /// and the app drew the theme in a hidden window from there on.
+    #[test]
+    fn a_theme_is_accepted_before_there_is_a_panel() {
+        let dir = std::env::temp_dir().join(format!("aio-early-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(crate::render::THEME_FILE), r#"{"id":"early","layers":[]}"#).unwrap();
+        let state = Arc::new(DaemonState::default());
+        play_theme(&state, json!({ "dir": dir, "brightness": 40 }).to_string().as_bytes()).expect("play");
+        assert_eq!(state.brightness.load(Ordering::Relaxed), 40);
+        assert_eq!(snapshot(&state)["playing"], "early");
+        *state.device.lock().unwrap() = Some(Device::offline("COM-TEST"));
+        let alive = || state.stream.lock().unwrap().as_ref().is_some_and(StreamHandle::alive);
+        wait_for("the stream starts with the panel", Duration::from_secs(6), alive);
+        disconnect(&state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The app takes a daemon that is silent for three seconds for a dead one.
+    #[test]
+    fn info_answers_while_the_panel_is_busy() {
+        let state = Arc::new(DaemonState::default());
+        *state.device.lock().unwrap() = Some(Device::offline("COM-TEST"));
+        snapshot(&state);
+        let busy = state.device.lock().unwrap();
+        let other = state.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || tx.send(snapshot(&other)));
+        let info = rx.recv_timeout(Duration::from_secs(1)).expect("INFO waits for the panel");
+        assert_eq!(info["port"], "COM-TEST");
+        drop(busy);
     }
 
     /// Only a lost panel is looked for: after DISCONNECT the port has to stay
