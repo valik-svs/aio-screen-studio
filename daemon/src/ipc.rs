@@ -89,8 +89,8 @@ impl DaemonState {
     }
 
     /// The latest sensor readings, if telemetry has been started.
-    pub fn telemetry_snapshot(&self) -> Option<TelemetrySnapshot> {
-        self.telemetry.lock().unwrap().as_ref().map(|t| t.snapshot())
+    pub fn telemetry_snapshot(&self, gpu: bool) -> Option<TelemetrySnapshot> {
+        self.telemetry.lock().unwrap().as_ref().map(|t| t.snapshot(gpu))
     }
 
     /// Whether a frame sent now would reach the panel. When it would not, this
@@ -245,8 +245,8 @@ fn dispatch(state: &Arc<DaemonState>, mtype: u8, payload: &[u8]) -> Option<serde
         }
         CMD_GET_TELEMETRY => {
             state.ensure_telemetry();
-            let guard = state.telemetry.lock().unwrap();
-            let snap: TelemetrySnapshot = guard.as_ref().map(|t| t.snapshot()).unwrap_or_default();
+            let asked: serde_json::Value = serde_json::from_slice(payload).unwrap_or_default();
+            let snap = state.telemetry_snapshot(asked["gpu"].as_bool().unwrap_or(true)).unwrap_or_default();
             Ok(serde_json::to_value(&snap).unwrap_or(json!(null)))
         }
         CMD_SET_TELEMETRY_CONFIG => {

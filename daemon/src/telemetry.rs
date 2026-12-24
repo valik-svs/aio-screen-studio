@@ -1,11 +1,10 @@
 //! Telemetry aggregation: pluggable sensor sources, mapped per-metric by a
 //! config the frontend controls. Real sources where the OS exposes them
-//! (sysinfo for CPU usage/freq, `nvidia-smi` for the NVIDIA GPU, Win32 for the
+//! (sysinfo for CPU usage/freq, NVML for the NVIDIA GPU, Win32 for the
 //! foreground app, PawnIO for the AMD CPU temperature); manual values as an
 //! explicit fallback.
 
 use std::collections::HashMap;
-use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -13,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::cpu_temp::CpuTemp;
+use crate::gpu::Gpu;
 use sysinfo::System;
 
 #[derive(Serialize, Clone, Default)]
@@ -28,7 +28,7 @@ pub struct TelemetrySnapshot {
     pub app_category: String,
 }
 
-/// Metric -> source name ("sysinfo" | "nvidia-smi" | "pawnio" | "manual"), plus
+/// Metric -> source name ("sysinfo" | "nvml" | "pawnio" | "manual"), plus
 /// manual values.
 #[derive(Deserialize, Serialize, Clone, Default)]
 pub struct TelemetryConfig {
@@ -45,7 +45,7 @@ impl TelemetryConfig {
             sources.insert(m.to_string(), "sysinfo".to_string());
         }
         for m in ["gpu_usage", "gpu_freq", "gpu_temp", "gpu_power"] {
-            sources.insert(m.to_string(), "nvidia-smi".to_string());
+            sources.insert(m.to_string(), "nvml".to_string());
         }
         sources.insert("cpu_temp".to_string(), "pawnio".to_string());
         Self {
@@ -55,20 +55,32 @@ impl TelemetryConfig {
     }
 }
 
+/// What the source of the graphics card's readings was called before.
+const OLD_NVML: &str = "nvidia-smi";
+
 /// Sensors are polled only while somebody reads them, and this long after.
 const IDLE_AFTER: Duration = Duration::from_secs(10);
 
 /// When the readings were last asked for.
 struct Demand {
     last: Mutex<Instant>,
+    /// The same for the graphics card, if it was asked for at all.
+    gpu: Mutex<Option<Instant>>,
     asked: Condvar,
     idle_after: Duration,
 }
 
 impl Demand {
-    fn note(&self) {
+    fn note(&self, gpu: bool) {
+        if gpu {
+            *self.gpu.lock().unwrap() = Some(Instant::now());
+        }
         *self.last.lock().unwrap() = Instant::now();
         self.asked.notify_all();
+    }
+
+    fn wants_gpu(&self) -> bool {
+        self.gpu.lock().unwrap().is_some_and(|last| last.elapsed() <= self.idle_after)
     }
 
     /// Returns at once while the readings are in use, otherwise when they are
@@ -92,7 +104,7 @@ impl Telemetry {
     }
 
     fn start_idling_after(idle_after: Duration) -> Telemetry {
-        let demand = Arc::new(Demand { last: Mutex::new(Instant::now()), asked: Condvar::new(), idle_after });
+        let demand = Arc::new(Demand { last: Mutex::new(Instant::now()), gpu: Mutex::new(None), asked: Condvar::new(), idle_after });
         let snapshot = Arc::new(Mutex::new(TelemetrySnapshot::default()));
         let config = Arc::new(Mutex::new(TelemetryConfig::sensible_defaults()));
         let snap = snapshot.clone();
@@ -111,8 +123,9 @@ impl Telemetry {
     }
 
     /// The latest readings. After a pause the first ones are from before it.
-    pub fn snapshot(&self) -> TelemetrySnapshot {
-        self.demand.note();
+    /// Those of the graphics card stay 0 unless somebody asks for them.
+    pub fn snapshot(&self, gpu: bool) -> TelemetrySnapshot {
+        self.demand.note(gpu);
         self.snapshot.lock().unwrap().clone()
     }
 
@@ -123,8 +136,7 @@ impl Telemetry {
 
 fn poll_loop(snapshot: Arc<Mutex<TelemetrySnapshot>>, config: Arc<Mutex<TelemetryConfig>>, demand: Arc<Demand>) {
     let mut sys = System::new();
-    let mut nvidia_cache: HashMap<String, f32> = HashMap::new();
-    let mut last_nvidia = Instant::now().checked_sub(Duration::from_secs(10)).unwrap_or_else(Instant::now);
+    let mut gpu = Gpu::new();
     let mut cpu_temp = CpuTemp::new();
 
     loop {
@@ -147,12 +159,18 @@ fn poll_loop(snapshot: Arc<Mutex<TelemetrySnapshot>>, config: Arc<Mutex<Telemetr
             .map(|c| c.frequency() as f32)
             .unwrap_or(0.0);
 
-        // NVIDIA GPU: subprocess spawn + GPU query is a real system hitch (~300ms),
-        // so poll every 5s and cache — not every 2s.
-        if uses("nvidia-smi") && last_nvidia.elapsed() >= Duration::from_secs(5) {
-            nvidia_cache = poll_nvidia_smi();
-            last_nvidia = Instant::now();
-        }
+        let gpu_vals = if demand.wants_gpu() && (uses("nvml") || uses(OLD_NVML)) {
+            gpu.read().unwrap_or_default()
+        } else {
+            gpu.close();
+            Default::default()
+        };
+        let gpu_vals = HashMap::from([
+            ("gpu_usage", gpu_vals.usage),
+            ("gpu_freq", gpu_vals.freq),
+            ("gpu_temp", gpu_vals.temp),
+            ("gpu_power", gpu_vals.power),
+        ]);
 
         let (active_app, app_category) = foreground_app();
 
@@ -181,7 +199,7 @@ fn poll_loop(snapshot: Arc<Mutex<TelemetrySnapshot>>, config: Arc<Mutex<Telemetr
         let resolve = |m: &str| -> f32 {
             match cfg.sources.get(m).map(|x| x.as_str()) {
                 Some("sysinfo") => *sysinfo_vals.get(m).unwrap_or(&0.0),
-                Some("nvidia-smi") => *nvidia_cache.get(m).unwrap_or(&0.0),
+                Some("nvml" | OLD_NVML) => *gpu_vals.get(m).unwrap_or(&0.0),
                 Some("pawnio") => *pawnio_vals.get(m).unwrap_or(&0.0),
                 _ => *cfg.manual.get(m).unwrap_or(&0.0),
             }
@@ -197,40 +215,6 @@ fn poll_loop(snapshot: Arc<Mutex<TelemetrySnapshot>>, config: Arc<Mutex<Telemetr
         *snapshot.lock().unwrap() = s;
         thread::sleep(Duration::from_millis(500));
     }
-}
-
-/// Poll the NVIDIA GPU via `nvidia-smi`. Returns {} on any failure (no NVIDIA
-/// GPU, driver tool missing, etc.) so the caller falls back gracefully.
-fn poll_nvidia_smi() -> HashMap<String, f32> {
-    let out = match Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=temperature.gpu,utilization.gpu,clocks.gr,power.draw",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-    {
-        Ok(o) if o.status.success() => o.stdout,
-        _ => return HashMap::new(),
-    };
-    let line = String::from_utf8_lossy(&out);
-    let fields: Vec<&str> = line.trim().split(',').map(|s| s.trim()).collect();
-    if fields.len() < 4 {
-        return HashMap::new();
-    }
-    let mut m = HashMap::new();
-    if let Ok(v) = fields[0].parse::<f32>() {
-        m.insert("gpu_temp".to_string(), v);
-    }
-    if let Ok(v) = fields[1].parse::<f32>() {
-        m.insert("gpu_usage".to_string(), v);
-    }
-    if let Ok(v) = fields[2].parse::<f32>() {
-        m.insert("gpu_freq".to_string(), v);
-    }
-    if let Ok(v) = fields[3].parse::<f32>() {
-        m.insert("gpu_power".to_string(), v);
-    }
-    m
 }
 
 #[cfg(target_os = "windows")]
@@ -299,7 +283,7 @@ mod tests {
     use super::*;
 
     /// Once anything had asked for the sensors they were polled for the life of
-    /// the daemon, `nvidia-smi` every five seconds included.
+    /// the daemon, the graphics card included.
     #[test]
     fn polling_stops_when_nobody_reads() {
         let telemetry = Telemetry::start_idling_after(Duration::from_millis(500));
@@ -312,7 +296,10 @@ mod tests {
         thread::sleep(Duration::from_millis(1500));
         assert!(!polled(), "still polling with nobody reading");
 
-        telemetry.snapshot();
+        telemetry.snapshot(false);
+        assert!(!telemetry.demand.wants_gpu(), "the graphics card is asked without need");
+        telemetry.snapshot(true);
+        assert!(telemetry.demand.wants_gpu());
         let began = Instant::now();
         while !polled() {
             assert!(began.elapsed() < Duration::from_secs(5), "reading did not start it again");

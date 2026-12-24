@@ -3,15 +3,14 @@ import type { ThemeDocument, ThemeLayer } from "../themeDocument";
 import { LCD_CANVAS_SIZE } from "../themeDocument";
 import { drawThemeToCanvas, preloadThemeMedia } from "../frameRenderer";
 import { moveWithGuides, type LayerPosition } from "../canvasGeometry";
-import { materialUsesTelemetry } from "../materials";
 import { useTelemetry } from "../telemetry";
 import { useAudioLevel } from "../audioLevel";
 import { readAnimationConfig } from "../themeDocument";
 import { pullCaptureFrame } from "../captureManager";
 import { t } from "../i18n";
 import { subscribeLiveClock } from "../liveClock";
+import { createPacer, themeSensors } from "../themeNeeds";
 import { useWindowShown } from "../windowShown";
-import { hasMetricVariables } from "../textVariables";
 import { hasSource as hasCanvasSource } from "./layerTypes";
 import type { FileUse } from "./LayerPalette";
 
@@ -104,14 +103,8 @@ export function CanvasStage({ document: theme, trial, onDropFiles, selectedIds, 
   // text layer holding {CPU_TEMP} or {GPU_FREQ} never had a reading to show and
   // rendered a dash, which looked like the sensor was missing rather than
   // unasked for.
-  const hasMetrics = theme.layers.some(
-    (layer) =>
-      layer.visible &&
-      (layer.type === "metrics" ||
-        (layer.type === "animation" && materialUsesTelemetry(layer.content)) ||
-        (layer.type === "text" && hasMetricVariables(String(layer.content.text ?? ""))))
-  );
-  const telemetry = useTelemetry(hasMetrics);
+  const sensors = themeSensors(theme);
+  useTelemetry(sensors.active, sensors.gpu);
   const wantsAudio = theme.layers.some(
     (layer) => layer.visible && layer.type === "animation" && readAnimationConfig(layer.content).audioSource === "system"
   );
@@ -149,12 +142,10 @@ export function CanvasStage({ document: theme, trial, onDropFiles, selectedIds, 
       };
   const paintedRef = useRef(painted);
   paintedRef.current = painted;
-  const telemetryRef = useRef(telemetry);
-  telemetryRef.current = telemetry;
 
   function paint(timestamp: number) {
     const ctx = frame.current?.getContext("2d");
-    if (ctx) drawThemeToCanvas(ctx, paintedRef.current, timestamp, telemetryRef.current);
+    if (ctx) drawThemeToCanvas(ctx, paintedRef.current, timestamp);
   }
 
   // Painted on the very tick that produces the frame for the display, with that
@@ -164,7 +155,10 @@ export function CanvasStage({ document: theme, trial, onDropFiles, selectedIds, 
   const windowShown = useWindowShown();
   useEffect(() => {
     if (!windowShown) return;
-    return subscribeLiveClock(paint);
+    const due = createPacer();
+    return subscribeLiveClock((timestamp) => {
+      if (due(paintedRef.current)) paint(timestamp);
+    });
   }, [windowShown]);
 
   // An edit shows at once, so the picture keeps up with the hand between ticks.

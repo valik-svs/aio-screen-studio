@@ -3,7 +3,7 @@
  *
  * A frame is rebuilt thirty times a second, and most of that work is usually
  * spent redrawing things that are identical to last time — a photograph being
- * scaled and glitched, a mask decoded from a file, a colour filter applied over
+ * scaled, a mask decoded from a file, a colour filter applied over
  * both. None of that depends on the clock, so it is done once and kept.
  *
  * What is deliberately never baked is anything with a live input: metrics,
@@ -18,7 +18,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { hasDynamicVariables } from "./textVariables";
 import { isImageReady, isPlayable } from "./mediaManager";
-import type { ThemeDocument, ThemeLayer } from "./themeDocument";
+import { readEffect, type ThemeDocument, type ThemeLayer } from "./themeDocument";
 
 interface Baked {
   fingerprint: string;
@@ -71,7 +71,8 @@ export function isStaticLayer(layer: ThemeLayer): boolean {
     case "media": {
       const assetPath = typeof layer.content.assetPath === "string" ? layer.content.assetPath : "";
       const kind = typeof layer.content.kind === "string" ? layer.content.kind : "image";
-      return !isPlayable(assetPath, kind);
+      // The slices of a glitch jump about, whatever they are cut from.
+      return !isPlayable(assetPath, kind) && !readEffect(layer.content, "glitch").enabled;
     }
     default:
       return false;
@@ -120,10 +121,10 @@ async function persist(themeId: string, layer: ThemeLayer, canvas: HTMLCanvasEle
   try {
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
     if (!blob) return;
-    const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
+    const bytes = new Uint8Array(await blob.arrayBuffer());
     // Saved again or deleted while the picture was being compressed.
     if (onDisk.get(id) !== key) return;
-    await invoke("write_baked_layer", { themeId, layerId: layer.id, key, bytes });
+    await invoke("write_baked_layer", bytes, { headers: { "theme-id": themeId, "layer-id": layer.id, key } });
   } catch {
     // Not worth reporting: the picture is still in memory for this run.
   }
@@ -164,12 +165,12 @@ export async function primeBakedLayers(themeId: string, layers: ThemeLayer[]): P
       })
       .map(async (layer) => {
         try {
-          const bytes = await invoke<number[] | null>("read_baked_layer", {
+          const bytes = await invoke<ArrayBuffer>("read_baked_layer", {
             themeId,
             key: cacheKey(layer),
           });
-          if (!bytes || bytes.length === 0) return;
-          const blob = new Blob([new Uint8Array(bytes)], { type: "image/png" });
+          if (bytes.byteLength === 0) return;
+          const blob = new Blob([bytes], { type: "image/png" });
           const bitmap = await createImageBitmap(blob);
           const canvas = document.createElement("canvas");
           canvas.width = bitmap.width;

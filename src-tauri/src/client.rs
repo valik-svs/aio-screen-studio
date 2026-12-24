@@ -50,7 +50,7 @@ const STARTUP: Duration = Duration::from_secs(4);
 
 /// The stream contract this build of the app expects from the daemon.
 /// It must match the daemons own STREAM_CONTRACT string.
-const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v14-background-open";
+const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v15-still-themes";
 
 pub struct DaemonClient {
     stream: Mutex<Option<TcpStream>>,
@@ -291,8 +291,9 @@ impl DaemonClient {
 
     /// Fetch the daemon's aggregated telemetry snapshot (real CPU/GPU values,
     /// mapped per-metric by the config pushed via `set_telemetry_config`).
-    pub fn get_telemetry(&self) -> Result<serde_json::Value, String> {
-        self.request(CMD_GET_TELEMETRY, &[])
+    /// Without `gpu` the graphics card is not asked.
+    pub fn get_telemetry(&self, gpu: bool) -> Result<serde_json::Value, String> {
+        self.request(CMD_GET_TELEMETRY, serde_json::json!({ "gpu": gpu }).to_string().as_bytes())
     }
 
     /// Push the metric -> source mapping the frontend configured.

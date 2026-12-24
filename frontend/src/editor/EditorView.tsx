@@ -13,6 +13,7 @@ import { guessFit, guessMaskChannel } from "../mediaInspect";
 import { TRIAL_LAYER_ID } from "../layerBaking";
 import { t } from "../i18n";
 import { subscribeLiveClock } from "../liveClock";
+import { createPacer } from "../themeNeeds";
 import { GestureContext } from "./controls";
 import { showToast } from "../toasts";
 
@@ -259,9 +260,10 @@ export function EditorView({
   useEffect(() => {
     if (!irlActive) return;
     let cancelled = false;
+    const due = createPacer();
     const unsubscribe = subscribeLiveClock((timestamp) => {
       const current = documentRef.current;
-      if (!current || sending.current || cancelled) return;
+      if (!current || sending.current || cancelled || !due(current)) return;
       sending.current = true;
       void onSendLive(current, timestamp).finally(() => {
         sending.current = false;

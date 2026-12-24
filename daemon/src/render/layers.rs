@@ -528,9 +528,8 @@ pub fn draw_media(s: &mut Surface, media: &mut MediaCache, layer: &Layer, timest
     let Some((sw, sh)) = media.get(&asset).size() else { return };
     let index = media.get(&asset).frame_at(timestamp, speed, looping);
     let (tx, ty, tw, th) = fit_rect(sw as f32, sh as f32, width, height, &layer.transform.fit);
-    // Resized to the pixels it covers on the layer's own pixmap.
-    let k = s.base.sx;
-    let (pw, ph) = ((tw * k).round().max(1.0) as u32, (th * k).round().max(1.0) as u32);
+    // Resized to the pixels it covers; the layer is turned but never scaled.
+    let (pw, ph) = (tw.round().max(1.0) as u32, th.round().max(1.0) as u32);
     let Some(frame) = media.sized(&asset, index, pw, ph, Channel::Colour) else { return };
 
     s.draw_scaled(frame, tx, ty, tw, th, 1.0, true);
@@ -568,12 +567,21 @@ fn color_filter(c: &serde_json::Map<String, serde_json::Value>) -> Option<(Color
     (amount > 0.0).then_some((color, amount))
 }
 
+/// The slices jump a few times a second and stand still in between.
+fn glitch_step(amount: f32, timestamp: f64) -> f64 {
+    (timestamp / (600.0 - amount * 450.0).max(150.0) as f64).floor()
+}
+
+/// Which position of the slices a layer shows at `timestamp`, if it glitches.
+pub fn glitch_tick(c: &serde_json::Map<String, serde_json::Value>, timestamp: f64) -> Option<f64> {
+    effect(c, "glitch").map(|amount| glitch_step(amount, timestamp))
+}
+
 /// Horizontal slices shifted sideways with a red/cyan fringe, as `applyGlitch`.
 fn apply_glitch(pm: &mut Pixmap, amount: f32, timestamp: f64) {
     let (w, h) = (pm.width() as i64, pm.height() as i64);
     let source = pm.clone();
-    let step = (600.0 - amount * 450.0).max(150.0) as f64;
-    let tick = (timestamp / step).floor();
+    let tick = glitch_step(amount, timestamp);
     let slices = 3 + (amount * 7.0).round() as i64;
     let max_shift = (w as f64 * 0.18 * amount as f64).max(1.0);
     let src = source.pixels();

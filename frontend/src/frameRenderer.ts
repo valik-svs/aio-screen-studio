@@ -1294,6 +1294,21 @@ export function renderThemeThumbnail(theme: ThemeDocument): string {
   return canvas.toDataURL("image/png");
 }
 
+const preloaded = new WeakMap<ThemeDocument, Promise<void>>();
+
+/**
+ * `preloadThemeMedia` for a document drawn many times a second. A file that is
+ * let go of later is loaded again by whoever draws it.
+ */
+export function preloadThemeMediaOnce(theme: ThemeDocument): Promise<void> {
+  let loading = preloaded.get(theme);
+  if (!loading) {
+    loading = preloadThemeMedia(theme);
+    preloaded.set(theme, loading);
+  }
+  return loading;
+}
+
 /**
  * Decodes every media asset the theme draws, so a later synchronous render
  * (LCD frame, thumbnail) can paint them instead of silently skipping them.

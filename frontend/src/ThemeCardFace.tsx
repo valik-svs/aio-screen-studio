@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { drawThemeToCanvas, preloadThemeMedia } from "./frameRenderer";
 import { loadThemeFile } from "./themeFiles";
-import { materialUsesTelemetry } from "./materials";
 import { useTelemetry } from "./telemetry";
-import { hasMetricVariables } from "./textVariables";
+import { createPacer, themeSensors } from "./themeNeeds";
 import { usePaintTurn } from "./paintTurns";
 import { layersNeedingWindow, videoLayers } from "./editor/layerTypes";
 import { t } from "./i18n";
@@ -69,18 +68,12 @@ export function ThemeCardFace({ id, name, thumbnail, moving }: {
 
 function LivePicture({ theme }: { theme: ThemeDocument }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  useTelemetry(
-    theme.layers.some(
-      (layer) =>
-        layer.visible &&
-        (layer.type === "metrics" ||
-          (layer.type === "animation" && materialUsesTelemetry(layer.content)) ||
-          (layer.type === "text" && hasMetricVariables(String(layer.content.text ?? "")))),
-    ),
-  );
+  const sensors = themeSensors(theme);
+  useTelemetry(sensors.active, sensors.gpu);
+  const due = useMemo(createPacer, []);
   usePaintTurn(() => {
     const ctx = canvas.current?.getContext("2d");
     if (ctx) drawThemeToCanvas(ctx, theme, performance.now());
-  });
+  }, () => due(theme));
   return <canvas ref={canvas} width={320} height={320} className="theme-card-live" />;
 }

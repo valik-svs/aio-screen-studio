@@ -100,8 +100,12 @@ impl Config {
         self.audio
     }
 
-    pub fn uses_telemetry(&self, layer: &Layer) -> bool {
-        material::PRESETS.contains(&self.preset.as_str()) && !self.audio && material::driver(layer).is_some()
+    /// The metric that drives this animation, if one does.
+    pub fn driver(&self, layer: &Layer) -> Option<&'static str> {
+        if !material::PRESETS.contains(&self.preset.as_str()) || self.audio {
+            return None;
+        }
+        material::driver(layer)
     }
 }
 

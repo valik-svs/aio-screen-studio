@@ -242,6 +242,11 @@ export function materialUsesTelemetry(content: Record<string, unknown>): boolean
   return isMaterial(content.preset) && readMaterialConfig(content.preset, content).driver !== "none";
 }
 
+/** Whether the sensor that drives it is on the graphics card. */
+export function materialUsesGpu(content: Record<string, unknown>): boolean {
+  return isMaterial(content.preset) && readMaterialConfig(content.preset, content).driver.startsWith("gpu");
+}
+
 function sensorDrive(driver: MaterialDriver): number {
   if (driver === "none") return REST;
   const key: MetricKey = driver;

@@ -64,8 +64,8 @@ fn run(state: Arc<DaemonState>, mut renderer: Renderer, fps: u32, stop: Arc<Atom
     let mut next = start;
     let mut history = History::new();
     let uses_audio = renderer.uses_audio();
-    let uses_telemetry = renderer.uses_telemetry();
-    if uses_telemetry {
+    let sensors = renderer.sensors();
+    if sensors.is_some() {
         state.ensure_telemetry();
     }
     let mut previous: Vec<u8> = Vec::new();
@@ -81,7 +81,7 @@ fn run(state: Arc<DaemonState>, mut renderer: Renderer, fps: u32, stop: Arc<Atom
             continue;
         }
         // Asked for only when shown: asking is what keeps the sensors polled.
-        let telemetry = if uses_telemetry { state.telemetry_snapshot() } else { None };
+        let telemetry = sensors.and_then(|asked| state.telemetry_snapshot(asked.gpu));
         history.record(telemetry.as_ref());
         let audio = if uses_audio {
             let level = state.audio.ensure_started();

@@ -24,7 +24,7 @@ import {
   type ThemeDocument,
 } from "./themeDocument";
 import type { LayerPosition } from "./canvasGeometry";
-import { preloadThemeMedia, renderThemeToRgba, renderThemeThumbnail } from "./frameRenderer";
+import { preloadThemeMedia, preloadThemeMediaOnce, renderThemeToRgba, renderThemeThumbnail } from "./frameRenderer";
 import { fileExtension, forgetThemeMedia, mediaKindForFile } from "./mediaManager";
 import { loadThemeFile, saveThemeFile } from "./themeFiles";
 import { t } from "./i18n";
@@ -77,6 +77,13 @@ function samePixels(a: Uint8Array, b: Uint8Array): boolean {
   const y = new Uint32Array(b.buffer, b.byteOffset, b.length / 4);
   for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
   return true;
+}
+
+/** Copies a file into a theme's folder. Raw, because a video as a list of numbers takes several times its size. */
+async function storeAsset(themeId: string, file: File, kind: string): Promise<ThemeAsset> {
+  return invoke<ThemeAsset>("save_theme_asset", new Uint8Array(await file.arrayBuffer()), {
+    headers: { "theme-id": themeId, "asset-id": crypto.randomUUID(), kind, ext: encodeURIComponent(fileExtension(file.name)) },
+  });
 }
 
 export function useThemes() {
@@ -389,15 +396,7 @@ export function useThemes() {
     setAddingMediaLayer(true);
     setSelectedThemeError(null);
     try {
-      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
-      const assetId = crypto.randomUUID();
-      const asset = await invoke<ThemeAsset>("save_theme_asset", {
-        themeId: theme.id,
-        assetId,
-        kind,
-        ext: fileExtension(file.name),
-        bytes,
-      });
+      const asset = await storeAsset(theme.id, file, kind);
 
       const request = ++selectedRequest.current;
       const document: ThemeDocument = {
@@ -576,14 +575,7 @@ export function useThemes() {
     const theme = selectedTheme;
     setSelectedThemeError(null);
     try {
-      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
-      const asset = await invoke<ThemeAsset>("save_theme_asset", {
-        themeId: theme.id,
-        assetId: crypto.randomUUID(),
-        kind: "mask",
-        ext: fileExtension(file.name),
-        bytes,
-      });
+      const asset = await storeAsset(theme.id, file, "mask");
 
       const request = ++selectedRequest.current;
       const document: ThemeDocument = {
@@ -974,14 +966,7 @@ export function useThemes() {
       return null;
     }
     try {
-      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
-      return await invoke<ThemeAsset>("save_theme_asset", {
-        themeId,
-        assetId: crypto.randomUUID(),
-        kind,
-        ext: fileExtension(file.name),
-        bytes,
-      });
+      return await storeAsset(themeId, file, kind);
     } catch (error) {
       setSelectedThemeError(typeof error === "string" ? error : "The file could not be imported.");
       return null;
@@ -1017,7 +1002,7 @@ export function useThemes() {
   ): Promise<boolean> {
     if (!isTauri()) return false;
     try {
-      await preloadThemeMedia(theme);
+      await preloadThemeMediaOnce(theme);
       const rgba = renderThemeToRgba(theme, timestamp, rotation);
       await invoke("preview_theme_frame_raw", rgba);
       return true;
@@ -1042,11 +1027,12 @@ export function useThemes() {
   ): Promise<boolean> {
     if (!isTauri()) return false;
     try {
-      await preloadThemeMedia(theme);
+      await preloadThemeMediaOnce(theme);
       const rgba = renderThemeToRgba(theme, timestamp, rotation);
       const now = performance.now();
       const last = lastAppliedFrame.current;
-      if (last && now - last.at < 1000 && samePixels(last.rgba, rgba)) return true;
+      // A little less than a second: a still theme is drawn once in each.
+      if (last && now - last.at < 900 && samePixels(last.rgba, rgba)) return true;
       lastAppliedFrame.current = { rgba, at: now };
       await invoke("applied_theme_frame_raw", rgba);
       return true;

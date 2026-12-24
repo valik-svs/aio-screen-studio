@@ -5,6 +5,7 @@
 mod cpu_temp;
 mod device;
 mod engine;
+mod gpu;
 mod encoder;
 mod ipc;
 mod protocol;

@@ -10,34 +10,40 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use image::{imageops::FilterType, AnimationDecoder, RgbaImage};
+use image::{imageops::FilterType, AnimationDecoder, ImageDecoder, RgbaImage};
 use tiny_skia::Pixmap;
 
 use super::canvas::pixmap_from_rgba;
+use super::theme::fit_rect;
 use super::video::{self, Copy, Target, Track};
 
-/// All frames of one GIF together, 1 GB decoded.
-const MAX_GIF_PIXELS: usize = 256 * 1024 * 1024;
+/// All frames of one GIF together as they are kept, 512 MB.
+const MAX_GIF_PIXELS: usize = 128 * 1024 * 1024;
 
+/// Resized copies kept at once, 48 MB. Making one again is cheap: the decoded
+/// frames are already close to the size they are drawn at.
+const MAX_SIZED_PIXELS: usize = 12 * 1024 * 1024;
+
+/// A decoded file, its frames no larger than the layers showing them need.
 pub enum Media {
-    Still(RgbaImage),
+    Still { image: RgbaImage, size: (u32, u32) },
     /// Composited frames and their delays in ms.
-    Animated { frames: Vec<(RgbaImage, f32)>, total: f32 },
+    Animated { frames: Vec<(RgbaImage, f32)>, total: f32, size: (u32, u32) },
     Missing,
 }
 
 impl Media {
+    /// The size of the picture in the file.
     pub fn size(&self) -> Option<(u32, u32)> {
         match self {
-            Media::Still(img) => Some(img.dimensions()),
-            Media::Animated { frames, .. } => frames.first().map(|f| f.0.dimensions()),
+            Media::Still { size, .. } | Media::Animated { size, .. } => Some(*size),
             Media::Missing => None,
         }
     }
 
     /// Frame index at `elapsed_ms` of layer time, as the frontend's `gifFrameAt`.
     pub fn frame_at(&self, timestamp: f64, speed: f32, looping: bool) -> usize {
-        let Media::Animated { frames, total } = self else { return 0 };
+        let Media::Animated { frames, total, .. } = self else { return 0 };
         if frames.is_empty() {
             return 0;
         }
@@ -60,7 +66,7 @@ impl Media {
 
     fn frame(&self, index: usize) -> Option<&RgbaImage> {
         match self {
-            Media::Still(img) => Some(img),
+            Media::Still { image, .. } => Some(image),
             Media::Animated { frames, .. } => frames.get(index).map(|f| &f.0),
             Media::Missing => None,
         }
@@ -77,6 +83,8 @@ pub enum Channel {
 
 pub struct MediaCache {
     root: PathBuf,
+    /// The boxes each file is fitted into: width, height and how.
+    boxes: HashMap<String, Vec<(f32, f32, String)>>,
     decoded: HashMap<String, Media>,
     sized: HashMap<(String, usize, u32, u32, Channel), Pixmap>,
     /// Prepared videos, shared by layers of the same size, and who plays them.
@@ -86,7 +94,25 @@ pub struct MediaCache {
 
 impl MediaCache {
     pub fn new(theme_dir: &Path) -> Self {
-        Self { root: theme_dir.to_path_buf(), decoded: HashMap::new(), sized: HashMap::new(), copies: Vec::new(), tracks: HashMap::new() }
+        Self { root: theme_dir.to_path_buf(), boxes: HashMap::new(), decoded: HashMap::new(), sized: HashMap::new(), copies: Vec::new(), tracks: HashMap::new() }
+    }
+
+    /// Announces a layer that shows `asset`, before the file is first decoded.
+    /// Frames are shrunk to the largest of these: a GIF of 200 frames of
+    /// 480 × 480 takes 184 MB as it is and 82 MB at the size of the panel.
+    pub fn announce(&mut self, asset: &str, width: f32, height: f32, fit: &str) {
+        self.boxes.entry(asset.to_string()).or_default().push((width, height, fit.to_string()));
+    }
+
+    /// The size to keep the frames of `asset` at, given that of the file.
+    fn kept_size(&self, asset: &str, (w, h): (u32, u32)) -> (u32, u32) {
+        let Some(boxes) = self.boxes.get(asset) else { return (w, h) };
+        let mut most = (1, 1);
+        for (bw, bh, fit) in boxes {
+            let (_, _, tw, th) = fit_rect(w as f32, h as f32, *bw, *bh, fit);
+            most = (most.0.max(tw.round() as u32), most.1.max(th.round() as u32));
+        }
+        (most.0.min(w), most.1.min(h))
     }
 
     pub fn get(&mut self, asset: &str) -> &Media {
@@ -143,35 +169,46 @@ impl MediaCache {
         let Ok(bytes) = std::fs::read(&path) else { return Media::Missing };
         if asset.to_ascii_lowercase().ends_with(".gif") {
             if let Ok(decoder) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&bytes)) {
-                let mut frames = Vec::new();
+                let mut frames: Vec<(RgbaImage, f32)> = Vec::new();
+                let mut shrunk = 0;
                 let mut total = 0.0;
                 // Stops at the first bad frame: for a file cut short the decoder
                 // answers with the same error for ever.
                 let mut room = MAX_GIF_PIXELS;
+                let size = decoder.dimensions();
+                let kept = self.kept_size(asset, size);
+                let pixels = kept.0 as usize * kept.1 as usize;
                 for frame in decoder.into_frames().map_while(Result::ok) {
-                    let size = frame.buffer().pixels().len();
-                    if size > room {
+                    if pixels > room {
                         eprintln!("[render] {} is too long; showing its first {} frames", path.display(), frames.len());
                         break;
                     }
-                    room -= size;
+                    room -= pixels;
                     let (num, den) = frame.delay().numer_denom_ms();
                     let ms = if den == 0 { 0.0 } else { num as f32 / den as f32 };
                     // Browsers treat a zero delay as 100 ms, and so does the frontend.
                     let delay = if ms > 0.0 { ms } else { 100.0 };
                     total += delay;
                     frames.push((frame.into_buffer(), delay));
+                    if frames.len() - shrunk >= SHRINK_AT_ONCE {
+                        shrink(&mut frames[shrunk..], kept);
+                        shrunk = frames.len();
+                    }
                 }
+                shrink(&mut frames[shrunk..], kept);
                 if frames.len() > 1 {
-                    return Media::Animated { frames, total: if total > 0.0 { total } else { 1000.0 } };
+                    return Media::Animated { frames, total: if total > 0.0 { total } else { 1000.0 }, size };
                 }
-                if let Some((img, _)) = frames.into_iter().next() {
-                    return Media::Still(img);
+                if let Some((image, _)) = frames.into_iter().next() {
+                    return Media::Still { image, size };
                 }
             }
         }
         match image::load_from_memory(&bytes) {
-            Ok(img) => Media::Still(img.to_rgba8()),
+            Ok(img) => {
+                let size = (img.width(), img.height());
+                Media::Still { image: resized(img.into_rgba8(), self.kept_size(asset, size)), size }
+            }
             Err(error) => {
                 eprintln!("[render] cannot decode {}: {error}", path.display());
                 Media::Missing
@@ -185,12 +222,7 @@ impl MediaCache {
         let key = (asset.to_string(), index, w, h, channel);
         if !self.sized.contains_key(&key) {
             let frame = self.get(asset).frame(index)?;
-            let mut resized = if frame.dimensions() == (w, h) {
-                frame.clone()
-            } else {
-                let filter = if frame.width() > w { FilterType::Triangle } else { FilterType::CatmullRom };
-                image::imageops::resize(frame, w, h, filter)
-            };
+            let mut resized = resized(frame.clone(), (w, h));
             if channel == Channel::Luminance {
                 for px in resized.pixels_mut() {
                     let l = (px[0] as f32 * 0.2126 + px[1] as f32 * 0.7152 + px[2] as f32 * 0.0722) / 255.0;
@@ -200,13 +232,43 @@ impl MediaCache {
             }
             let pm = pixmap_from_rgba(w, h, resized.as_raw())?;
             // Bounded: an animated GIF at several sizes adds up quickly.
-            if self.sized.len() > 600 {
+            if self.sized.values().map(|pm| pm.pixels().len()).sum::<usize>() > MAX_SIZED_PIXELS {
                 self.sized.clear();
             }
             self.sized.insert(key.clone(), pm);
         }
         self.sized.get(&key)
     }
+}
+
+/// How many full-size frames of a GIF may wait to be shrunk.
+const SHRINK_AT_ONCE: usize = 16;
+
+/// Shrinks frames on several cores: it takes longer than decoding them, and
+/// the screen waits for the whole GIF.
+fn shrink(frames: &mut [(RgbaImage, f32)], size: (u32, u32)) {
+    if frames.first().is_none_or(|(image, _)| image.dimensions() == size) {
+        return;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
+    let share = frames.len().div_ceil(cores);
+    std::thread::scope(|scope| {
+        for part in frames.chunks_mut(share) {
+            scope.spawn(move || {
+                for (image, _) in part {
+                    *image = resized(std::mem::take(image), size);
+                }
+            });
+        }
+    });
+}
+
+fn resized(image: RgbaImage, (w, h): (u32, u32)) -> RgbaImage {
+    if image.dimensions() == (w, h) {
+        return image;
+    }
+    let filter = if image.width() > w { FilterType::Triangle } else { FilterType::CatmullRom };
+    image::imageops::resize(&image, w, h, filter)
 }
 
 #[cfg(test)]
@@ -232,10 +294,27 @@ mod tests {
         let root = dir.clone();
         std::thread::spawn(move || {
             let mut cache = MediaCache::new(&root);
-            let _ = tx.send(matches!(cache.get("cut.gif"), Media::Still(_) | Media::Animated { .. }));
+            let _ = tx.send(matches!(cache.get("cut.gif"), Media::Still { .. } | Media::Animated { .. }));
         });
         let shown = rx.recv_timeout(std::time::Duration::from_secs(10));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(shown, Ok(true));
+    }
+
+    /// Frames are kept at the size the largest layer draws them at, and the
+    /// layers are still laid out by the size of the file.
+    #[test]
+    fn frames_are_kept_no_larger_than_they_are_drawn() {
+        let dir = std::env::temp_dir().join(format!("aio-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        RgbaImage::from_pixel(1200, 600, Rgba([9, 9, 9, 255])).save(dir.join("photo.png")).unwrap();
+        let mut cache = MediaCache::new(&dir);
+        cache.announce("photo.png", 100.0, 100.0, "contain");
+        cache.announce("photo.png", 320.0, 320.0, "cover");
+        let photo = cache.get("photo.png");
+        let kept = photo.frame(0).map(|frame| frame.dimensions());
+        let size = photo.size();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((kept, size), (Some((640, 320)), Some((1200, 600))));
     }
 }

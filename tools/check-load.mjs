@@ -3,7 +3,8 @@
  *
  * It opens the real interface in a browser with the app process replaced by a
  * stand-in that counts what the window asks of it. No themes, no panel and no
- * daemon are touched. Takes about a minute.
+ * daemon are touched. Takes about two minutes; words after `--` run only the
+ * checks with them in the name: `npm run check:load -- still`.
  *
  * The browser is the installed Edge or Chrome; AIO_BROWSER names another one.
  */
@@ -120,11 +121,15 @@ function standIn({ themes, assets, applied }) {
     applied_theme_id: () => applied,
     playback_status: () => ({ themeId: applied, daemon: false, paused: false }),
     get_settings: () => ({ language: "en" }),
-    read_theme_asset: ({ assetPath }) => Array.from(atob(assets[assetPath]), (char) => char.charCodeAt(0)),
-    read_baked_layer: ({ themeId, key }) => pictures[`${themeId}/${key}`] ?? null,
-    write_baked_layer: ({ themeId, key, bytes }) => {
+    get_telemetry: ({ gpu }) => {
+      if (gpu) load.calls.gpu = (load.calls.gpu ?? 0) + 1;
+      return { cpu_usage: 20 + ((load.calls.get_telemetry ?? 0) % 50) };
+    },
+    read_theme_asset: ({ assetPath }) => Uint8Array.from(atob(assets[assetPath]), (char) => char.charCodeAt(0)).buffer,
+    read_baked_layer: ({ themeId, key }) => pictures[`${themeId}/${key}`] ?? new ArrayBuffer(0),
+    write_baked_layer: (bytes, { headers }) => {
       load.writes += 1;
-      pictures[`${themeId}/${key}`] = bytes;
+      pictures[`${headers["theme-id"]}/${headers.key}`] = bytes.slice().buffer;
     },
     list_fonts: () => [],
     list_installed_fonts: () => [],
@@ -151,10 +156,10 @@ function standIn({ themes, assets, applied }) {
       return callback;
     },
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
-    invoke: async (command, args) => {
+    invoke: async (command, args, options) => {
       load.calls[command] = (load.calls[command] ?? 0) + 1;
       if (load.slow?.[command]) await new Promise((done) => setTimeout(done, load.slow[command]));
-      return answers[command]?.(args) ?? null;
+      return answers[command]?.(args, options) ?? null;
     },
   };
 }
@@ -365,6 +370,39 @@ const CHECKS = [
     },
   },
   {
+    // Everything on screen was drawn at every refresh of the monitor.
+    name: "Themes that stand still, in the gallery and in the editor",
+    themes: () => [theme(1, [picture(1), text(2, "{HH:MM}")]), theme(2, [text(1, "CPU {CPU}")])],
+    async run(page, expect) {
+      await sleep(2000);
+      const painted = () => page.evaluate(() => window.load.painted);
+      // One layer drawn is one drawing: two and one of them, once a second.
+      expect("gallery drawings a second", await perSecond(painted, 4), (n) => n >= 2 && n <= 7);
+      expect("readings a second", await perSecond(() => calls(page, "get_telemetry"), 4), (n) => n >= 0.5 && n <= 1.5);
+      expect("readings that ask the graphics card", await calls(page, "gpu"), (n) => n === 0);
+      await page.locator(".theme-card-select").first().dblclick();
+      await page.locator(".editor-bar").waitFor();
+      await sleep(1500);
+      expect("editor drawings a second", await perSecond(painted, 4), (n) => n >= 1 && n <= 5);
+    },
+  },
+  {
+    // The window kept the first picture of it for good, unlike the daemon.
+    name: "A glitch on a still picture",
+    themes: () => {
+      const glitching = picture(1);
+      glitching.content.effects = { glitch: { enabled: true, amount: 1 } };
+      return [theme(1, [glitching])];
+    },
+    applied: true,
+    async run(page, expect) {
+      await sleep(2000);
+      // The slices jump every 150 ms at this strength.
+      expect("different frames a second for the panel", await perSecond(() => calls(page, "applied_theme_frame_raw")), (n) => n >= 4 && n <= 10);
+      expect("pictures of the layer stored", await writes(page), (n) => n === 0);
+    },
+  },
+  {
     name: "Deleting a theme",
     themes: () => [theme(1, [picture(1)]), theme(2, [picture(1)])],
     async run(page, expect) {
@@ -428,6 +466,9 @@ const server = await createServer({
   server: { port: 5199, strictPort: false, hmr: false, watch: null },
   logLevel: "error",
 });
+const words = process.argv.slice(2).join(" ").toLowerCase();
+const chosen = CHECKS.filter((check) => check.name.toLowerCase().includes(words));
+if (chosen.length === 0) throw new Error(`No check has "${words}" in its name.`);
 let browser;
 const failures = [];
 let failed = 0;
@@ -436,9 +477,9 @@ try {
   browser = await launch();
   const address = server.resolvedUrls.local[0];
   // One after another: they measure rates, and would slow each other down.
-  for (const check of CHECKS) if (!(await runCheck(browser, address, check))) failures.push(check.name);
+  for (const check of chosen) if (!(await runCheck(browser, address, check))) failures.push(check.name);
   failed = failures.length;
-  console.log(failed ? `${failed} of ${CHECKS.length} checks failed: ${failures.join("; ")}.` : `All ${CHECKS.length} checks passed.`);
+  console.log(failed ? `${failed} of ${chosen.length} checks failed: ${failures.join("; ")}.` : `All ${chosen.length} checks passed.`);
 } catch (error) {
   failed += 1;
   console.error(error.message);

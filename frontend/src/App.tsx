@@ -11,9 +11,9 @@ import { FontSettings } from "./FontSettings";
 import { ThemeCardFace } from "./ThemeCardFace";
 import { ThemeTransferNotice, useThemeTransfer } from "./ThemeTransfer";
 import { subscribeLiveClock } from "./liveClock";
-import { materialUsesTelemetry } from "./materials";
 import { useTelemetry } from "./telemetry";
-import { hasMetricVariables } from "./textVariables";
+import { createPacer, themeSensors } from "./themeNeeds";
+import { pausePaintTurns } from "./paintTurns";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useAudioLevel } from "./audioLevel";
@@ -25,6 +25,7 @@ import { loadThemeFile } from "./themeFiles";
 export function App() {
   const status = useDeviceStatus();
   const windowShown = useWindowShown();
+  useEffect(() => pausePaintTurns(!windowShown), [windowShown]);
   const {
     settings: appSettings,
     update: updateSettings,
@@ -90,16 +91,8 @@ export function App() {
   // Without this the editor was the only thing polling sensors, so an applied
   // theme with a metric or a {CPU_TEMP} in its text drew "No data" on the panel
   // the moment the editor was closed.
-  useTelemetry(
-    !irlActive &&
-      (appliedDocument?.layers ?? []).some(
-        (layer) =>
-          layer.visible &&
-          (layer.type === "metrics" ||
-            (layer.type === "animation" && materialUsesTelemetry(layer.content)) ||
-            (layer.type === "text" && hasMetricVariables(String(layer.content.text ?? ""))))
-      )
-  );
+  const appliedSensors = themeSensors(irlActive ? null : appliedDocument);
+  useTelemetry(appliedSensors.active, appliedSensors.gpu);
   useAudioLevel(
     (appliedDocument?.layers ?? []).some(
       (layer) => layer.visible && layer.type === "animation" && readAnimationConfig(layer.content).audioSource === "system"
@@ -137,10 +130,11 @@ export function App() {
       // Only the editor pulled these, so an applied capture stood still, or
       // black after a restart, as soon as the editor was closed.
       const captures = applied.layers.filter((layer) => layer.visible && layer.type === "capture");
+      const due = createPacer();
       unsubscribe = subscribeLiveClock((timestamp) => {
         if (cancelled) return;
         for (const layer of captures) void pullCaptureFrame(layer, timestamp);
-        if (sending) return;
+        if (sending || !due(applied)) return;
         sending = true;
         void themeStore
           .sendAppliedFrame(applied, appSettings.displayRotation, timestamp)

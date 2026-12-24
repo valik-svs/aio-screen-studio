@@ -322,8 +322,8 @@ pub fn get_audio_level(state: State<AppState>) -> crate::audio::AudioLevel {
 
 /// Fetch the daemon's aggregated telemetry snapshot (real CPU/GPU values).
 #[tauri::command(async)]
-pub fn get_telemetry(state: State<AppState>) -> Result<serde_json::Value, String> {
-    state.client.get_telemetry()
+pub fn get_telemetry(state: State<AppState>, gpu: bool) -> Result<serde_json::Value, String> {
+    state.client.get_telemetry(gpu)
 }
 
 /// Push the metric -> source mapping the frontend configured.
@@ -433,37 +433,40 @@ pub async fn import_theme(
 
 /// Save an imported media asset directly into the theme's local storage directory.
 #[tauri::command(async)]
-pub fn save_theme_asset(
-    app: tauri::AppHandle,
-    theme_id: String,
-    asset_id: String,
-    kind: String,
-    ext: String,
-    bytes: Vec<u8>,
-) -> Result<theme_store::ThemeAsset, String> {
-    theme_store::save_asset(&app, &theme_id, &asset_id, &kind, &ext, &bytes)
+pub fn save_theme_asset(app: tauri::AppHandle, request: Request<'_>) -> Result<theme_store::ThemeAsset, String> {
+    let header = |name| header(&request, name);
+    theme_store::save_asset(&app, header("theme-id")?, header("asset-id")?, header("kind")?, header("ext")?, raw_body(&request)?)
 }
 
-/// A cached picture of a layer that cannot change, or null when there is none.
+/// A file from the window travels as the raw body of a request, and what it is
+/// in headers: as a list of numbers it takes several times the memory.
+fn raw_body<'a>(request: &'a Request<'_>) -> Result<&'a [u8], String> {
+    match request.body() {
+        InvokeBody::Raw(bytes) => Ok(bytes),
+        _ => Err("Expected a raw request body".into()),
+    }
+}
+
+fn header<'a>(request: &'a Request<'_>, name: &str) -> Result<&'a str, String> {
+    let value = request.headers().get(name).ok_or_else(|| format!("Missing {name}"))?;
+    value.to_str().map_err(|e| format!("{name}: {e}"))
+}
+
+/// A cached picture of a layer that cannot change, raw; empty when there is none.
 #[tauri::command(async)]
 pub fn read_baked_layer(
     app: tauri::AppHandle,
     theme_id: String,
     key: String,
-) -> Result<Option<Vec<u8>>, String> {
-    theme_store::read_bake(&app, &theme_id, &key)
+) -> Result<tauri::ipc::Response, String> {
+    theme_store::read_bake(&app, &theme_id, &key).map(|picture| tauri::ipc::Response::new(picture.unwrap_or_default()))
 }
 
 /// Stores a baked layer, dropping whatever was cached for that layer before.
 #[tauri::command(async)]
-pub fn write_baked_layer(
-    app: tauri::AppHandle,
-    theme_id: String,
-    layer_id: String,
-    key: String,
-    bytes: Vec<u8>,
-) -> Result<(), String> {
-    theme_store::write_bake(&app, &theme_id, &layer_id, &key, &bytes)
+pub fn write_baked_layer(app: tauri::AppHandle, request: Request<'_>) -> Result<(), String> {
+    let header = |name| header(&request, name);
+    theme_store::write_bake(&app, header("theme-id")?, header("layer-id")?, header("key")?, raw_body(&request)?)
 }
 
 /// Throws away every cached layer picture for a theme.
@@ -472,12 +475,12 @@ pub fn clear_baked_layers(app: tauri::AppHandle, theme_id: String) -> Result<(),
     theme_store::clear_bakes(&app, &theme_id)
 }
 
-/// Read an asset file from the theme's local storage directory.
+/// Read an asset file, raw, from the theme's local storage directory.
 #[tauri::command(async)]
 pub fn read_theme_asset(
     app: tauri::AppHandle,
     theme_id: String,
     asset_path: String,
-) -> Result<Vec<u8>, String> {
-    theme_store::read_asset(&app, &theme_id, &asset_path)
+) -> Result<tauri::ipc::Response, String> {
+    theme_store::read_asset(&app, &theme_id, &asset_path).map(tauri::ipc::Response::new)
 }

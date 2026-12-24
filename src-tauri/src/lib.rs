@@ -1,4 +1,5 @@
 mod client;
+#[path = "../../daemon/src/audio.rs"]
 mod audio;
 mod capture;
 mod commands;

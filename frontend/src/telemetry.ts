@@ -121,23 +121,25 @@ function parseSnapshot(value: unknown): TelemetrySnapshot | null {
  * used to poll by itself and write its own sample into the shared history, so
  * two of them on screen made every graph run at twice its speed.
  */
-const listeners = new Set<(snapshot: TelemetrySnapshot | null) => void>();
+type Listener = (snapshot: TelemetrySnapshot | null) => void;
+/** Who wants readings, and whether those of the graphics card are among them. */
+const listeners = new Map<Listener, boolean>();
 let timer: ReturnType<typeof setInterval> | null = null;
 
 async function poll(): Promise<void> {
   let next: TelemetrySnapshot | null = null;
   try {
-    next = parseSnapshot(await invoke<unknown>("get_telemetry"));
+    next = parseSnapshot(await invoke<unknown>("get_telemetry", { gpu: [...listeners.values()].includes(true) }));
   } catch {
     // Daemon unreachable: widgets show their calm "No data" state.
   }
   if (listeners.size === 0) return;
   setLatestTelemetry(next);
-  for (const listener of listeners) listener(next);
+  for (const listener of listeners.keys()) listener(next);
 }
 
-function subscribe(listener: (snapshot: TelemetrySnapshot | null) => void): () => void {
-  listeners.add(listener);
+function subscribe(listener: Listener, gpu: boolean): () => void {
+  listeners.set(listener, gpu);
   if (timer === null) {
     timer = setInterval(() => void poll(), 1000);
     void poll();
@@ -153,16 +155,17 @@ function subscribe(listener: (snapshot: TelemetrySnapshot | null) => void): () =
 
 /**
  * Readings once per second while `active`. An unreachable daemon keeps the
- * snapshot at `null`, which widgets show as a calm `No data` state.
+ * snapshot at `null`, which widgets show as a calm `No data` state. Without
+ * `gpu` the graphics card is left alone, and its readings may stay empty.
  */
-export function useTelemetry(active: boolean): TelemetrySnapshot | null {
+export function useTelemetry(active: boolean, gpu = true): TelemetrySnapshot | null {
   const [snapshot, setSnapshot] = useState<TelemetrySnapshot | null>(() => getLatestTelemetry());
 
   useEffect(() => {
     if (!active || !isTauri()) return;
     setSnapshot(getLatestTelemetry());
-    return subscribe(setSnapshot);
-  }, [active]);
+    return subscribe(setSnapshot, gpu);
+  }, [active, gpu]);
 
   return snapshot;
 }

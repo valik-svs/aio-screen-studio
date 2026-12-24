@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use tiny_skia::{
-    Color, FillRule, Mask, MaskType, Path as SkPath, PathBuilder, Pixmap, PixmapPaint, Rect, Transform,
+    Color, FillRule, Mask, MaskType, Path as SkPath, PathBuilder, Pixmap, Rect, Transform,
 };
 
 use crate::telemetry::TelemetrySnapshot;
@@ -78,6 +78,13 @@ pub struct AudioInput {
     pub active: bool,
 }
 
+/// Which readings a theme asks for. The graphics card is asked only when one of
+/// its own is shown.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Sensors {
+    pub gpu: bool,
+}
+
 pub struct Inputs<'a> {
     pub telemetry: Option<&'a TelemetrySnapshot>,
     pub history: &'a History,
@@ -98,24 +105,34 @@ pub struct Renderer {
     masks: HashMap<String, (String, Mask)>,
     /// Layers that only change now and then, kept as drawn, keyed by what they show.
     baked: HashMap<String, (String, Pixmap)>,
+    /// What `out` was drawn from, while nothing in the theme moves by itself.
+    shown: Option<Vec<String>>,
     frame: Vec<u8>,
     out: Vec<u8>,
 }
 
 impl Renderer {
     pub fn new(theme: ThemeDocument, dir: &Path, rotation: u16) -> Self {
+        let mut media = MediaCache::new(dir);
+        for layer in theme.layers.iter().filter(|l| l.visible) {
+            let asset = layer.content.text("assetPath", "");
+            if !asset.is_empty() {
+                media.announce(&asset, layer.transform.width, layer.transform.height, &layer.transform.fit);
+            }
+        }
         Self {
             theme,
             rotation: rotation % 360 / 90 * 90,
             language: layers::Language::English,
             // Themes live in <data>/themes/<id>; the user's fonts in <data>/fonts.
             fonts: Fonts::with_user_fonts(dir.parent().and_then(|themes| themes.parent()).map(|data| data.join("fonts")).as_deref()),
-            media: MediaCache::new(dir),
+            media,
             anims: HashMap::new(),
             pool: Vec::new(),
             touched: Vec::new(),
             masks: HashMap::new(),
             baked: HashMap::new(),
+            shown: None,
             frame: vec![0; (SIZE * SIZE * 4) as usize],
             out: vec![0; (SIZE * SIZE * 4) as usize],
         }
@@ -133,6 +150,7 @@ impl Renderer {
     pub fn set_language(&mut self, language: layers::Language) {
         self.language = language;
         self.baked.clear();
+        self.shown = None;
     }
 
     pub fn theme(&self) -> &ThemeDocument {
@@ -167,19 +185,44 @@ impl Renderer {
             .any(|l| l.visible && l.kind == "animation" && animation::Config::read(l).uses_audio())
     }
 
-    pub fn uses_telemetry(&self) -> bool {
-        self.theme.layers.iter().any(|l| {
-            l.visible
-                && (l.kind == "metrics"
-                    || (l.kind == "animation" && animation::Config::read(l).uses_telemetry(l))
-                    || (l.kind == "text" && l.content.text("text", "").to_ascii_uppercase().contains("{CPU"))
-                    || (l.kind == "text" && l.content.text("text", "").to_ascii_uppercase().contains("{GPU")))
-        })
+    /// The sensors the theme shows; `None` when it shows none.
+    pub fn sensors(&self) -> Option<Sensors> {
+        let mut found: Option<Sensors> = None;
+        for layer in self.theme.layers.iter().filter(|l| l.visible) {
+            let (cpu, gpu) = match layer.kind.as_str() {
+                "metrics" => {
+                    let gpu = layer.content.text("metric", "cpu_usage").starts_with("gpu");
+                    (!gpu, gpu)
+                }
+                "animation" => {
+                    let driver = animation::Config::read(layer).driver(layer);
+                    let gpu = driver.is_some_and(|key| key.starts_with("gpu"));
+                    (driver.is_some() && !gpu, gpu)
+                }
+                "text" => {
+                    let text = layer.content.text("text", "").to_ascii_uppercase();
+                    (text.contains("{CPU"), text.contains("{GPU"))
+                }
+                _ => (false, false),
+            };
+            if cpu || gpu {
+                found.get_or_insert_default().gpu |= gpu;
+            }
+        }
+        found
     }
 
-    /// Draws the frame at `ms` of playback; returns 320 × 320 RGBA.
+    /// Draws the frame at `ms` of playback; returns 320 × 320 RGBA. A theme
+    /// that shows the same as last time is not drawn again.
     pub fn render(&mut self, ms: f64, inputs: &Inputs) -> &[u8] {
         let layers = std::mem::take(&mut self.theme.layers);
+        let mut keys: Vec<Option<String>> = layers.iter().map(|l| if l.visible { self.bake_key(l, ms, inputs) } else { Some(String::new()) }).collect();
+        let shown: Option<Vec<String>> = keys.iter().cloned().collect();
+        if shown.is_some() && shown == self.shown {
+            self.theme.layers = layers;
+            return &self.out;
+        }
+        self.shown = shown;
         let mut drawn: Vec<(usize, Option<usize>)> = Vec::new();
         let mut used = 0;
         for (i, layer) in layers.iter().enumerate() {
@@ -195,7 +238,7 @@ impl Renderer {
                 self.touched.push(true);
             }
             let mut pm = std::mem::replace(&mut self.pool[used], Pixmap::new(1, 1).unwrap());
-            let key = self.bake_key(layer, ms, inputs);
+            let key = keys[i].take();
             let cached = key.as_ref().and_then(|k| self.baked.get(&layer.id).filter(|(held, _)| held == k));
             if let Some((_, baked)) = cached {
                 // Copied, not shared: masks and corrections paint onto the pooled surface.
@@ -294,18 +337,16 @@ impl Renderer {
                 Some(format!("{own}|{value:?}|{}", if graph { inputs.history.version } else { 0 }))
             }
             "media" => {
-                let has = |id: &str| c.get("effects").and_then(|e| e.get(id)).and_then(|e| e.get("enabled")).and_then(|v| v.as_bool()) == Some(true);
-                if has("glitch") {
-                    return None;
-                }
                 let (speed, looping) = (c.num("speed", 1.0), c.not_false("loop"));
                 let frame = if theme::video_asset(layer).is_some() {
                     self.media.track(&layer.id)?.frame_at(ms, speed, looping)
                 } else {
                     self.media.get(&c.text("assetPath", "")).frame_at(ms, speed, looping)
                 };
-                Some(format!("{own}|{frame}"))
+                Some(format!("{own}|{frame}|{:?}", layers::glitch_tick(c, ms)))
             }
+            "mask" => Some(format!("{own}|{}", self.mask_frame(layer, ms))),
+            "correction" => Some(own),
             _ => None,
         }
     }
@@ -364,6 +405,21 @@ impl Renderer {
         }
     }
 
+    /// Which frame of its file a mask shows at `ms`; 0 for a shape.
+    fn mask_frame(&mut self, layer: &Layer, ms: f64) -> usize {
+        let c = &layer.content;
+        let asset = c.text("assetPath", "");
+        if c.text("source", "") != "file" || asset.is_empty() {
+            return 0;
+        }
+        let (speed, looping) = (c.num("speed", 1.0), c.not_false("loop"));
+        if theme::video_asset(layer).is_some() {
+            self.media.track(&layer.id).map_or(0, |track| track.frame_at(ms, speed, looping))
+        } else {
+            self.media.get(&asset).frame_at(ms, speed, looping)
+        }
+    }
+
     fn apply_mask(&mut self, drawn: &[(usize, Option<usize>)], index: usize, layer: &Layer, ms: f64) {
         let c = &layer.content;
         let source = c.text("source", "");
@@ -383,17 +439,7 @@ impl Renderer {
         let t = &layer.transform;
         let (w, h) = (t.width, t.height);
         let is_video = theme::video_asset(layer).is_some();
-        let frame_index = if source == "file" {
-            let speed = c.num("speed", 1.0);
-            let looping = c.not_false("loop");
-            if is_video {
-                self.media.track(&layer.id).map_or(0, |track| track.frame_at(ms, speed, looping))
-            } else {
-                self.media.get(&asset).frame_at(ms, speed, looping)
-            }
-        } else {
-            0
-        };
+        let frame_index = self.mask_frame(layer, ms);
         let key = format!("{}|{:?}|{frame_index}", serde_json::Value::Object(c.clone()), t);
         if let Some((held, mask)) = self.masks.get(&layer.id) {
             if *held == key {
@@ -694,6 +740,74 @@ mod tests {
                 last = frame.to_vec();
             }
         }
+    }
+
+    fn drawn(renderer: &mut Renderer, ms: f64, snap: &TelemetrySnapshot, history: &History) -> (bool, Vec<u8>) {
+        let before = renderer.shown.take();
+        renderer.shown = before.clone();
+        let inputs = Inputs { telemetry: Some(snap), history, audio: AudioInput::default() };
+        let out = renderer.render(ms, &inputs).to_vec();
+        (before.is_none() || renderer.shown != before, out)
+    }
+
+    /// A theme that stands still is drawn once, and again when a reading, or
+    /// anything else it shows, has changed.
+    #[test]
+    fn a_still_theme_is_drawn_only_when_it_changes() {
+        let layers = || {
+            vec![
+                layer("t", "text", 0.0, 0.0, 320.0, 60.0, json!({ "text": "CPU {CPU}", "fontSize": 30 })),
+                layer("r", "metrics", 60.0, 60.0, 200.0, 200.0, json!({ "metric": "cpu_usage", "style": "circular" })),
+                layer("m", "mask", 10.0, 10.0, 300.0, 300.0, json!({ "source": "shape", "shape": "circle" })),
+                layer("c", "correction", 0.0, 0.0, 320.0, 320.0, json!({ "hue": 40 })),
+            ]
+        };
+        let history = History::new();
+        let mut snap = telemetry();
+        let mut r = Renderer::new(theme(layers()), &std::env::temp_dir(), 90);
+        assert!(drawn(&mut r, 0.0, &snap, &history).0);
+        assert!(!drawn(&mut r, 33.0, &snap, &history).0, "nothing had changed");
+        snap.cpu_usage = 77.0;
+        let (again, picture) = drawn(&mut r, 66.0, &snap, &history);
+        assert!(again);
+        let mut fresh = Renderer::new(theme(layers()), &std::env::temp_dir(), 90);
+        assert!(picture == drawn(&mut fresh, 66.0, &snap, &history).1, "not what a first drawing gives");
+
+        let mut moving = layers();
+        moving.push(layer("a", "animation", 0.0, 0.0, 320.0, 320.0, json!({ "preset": "waves" })));
+        let mut r = Renderer::new(theme(moving), &std::env::temp_dir(), 0);
+        drawn(&mut r, 0.0, &snap, &history);
+        assert!(drawn(&mut r, 33.0, &snap, &history).0, "an animation has to go on");
+    }
+
+    #[test]
+    fn a_theme_asks_only_for_the_sensors_it_shows() {
+        let asked = |content: serde_json::Value, kind: &str| {
+            Renderer::new(theme(vec![layer("a", kind, 0.0, 0.0, 320.0, 320.0, content)]), &std::env::temp_dir(), 0).sensors()
+        };
+        assert_eq!(asked(json!({ "text": "{HH:MM}" }), "text"), None);
+        assert_eq!(asked(json!({ "text": "{cpu_temp}" }), "text"), Some(Sensors { gpu: false }));
+        assert_eq!(asked(json!({ "text": "{CPU} {GPU_TEMP}" }), "text"), Some(Sensors { gpu: true }));
+        assert_eq!(asked(json!({ "metric": "gpu_power" }), "metrics"), Some(Sensors { gpu: true }));
+        assert_eq!(asked(json!({}), "metrics"), Some(Sensors { gpu: false }));
+        assert_eq!(asked(json!({ "preset": "wax", "driver": "gpu_temp" }), "animation"), Some(Sensors { gpu: true }));
+        assert_eq!(asked(json!({ "preset": "waves", "driver": "gpu_temp" }), "animation"), None);
+    }
+
+    /// A picture turned by 90° was squeezed to a single pixel and stretched back.
+    #[test]
+    fn a_turned_picture_keeps_its_detail() {
+        let dir = std::env::temp_dir().join(format!("aio-turned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::from_fn(320, 320, |_, y| image::Rgba(if y < 160 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })).save(dir.join("a.png")).unwrap();
+        let mut picture = layer("p", "media", 0.0, 0.0, 320.0, 320.0, json!({ "assetPath": "a.png" }));
+        picture["transform"]["rotation"] = json!(90);
+        let history = History::new();
+        let mut r = Renderer::new(theme(vec![picture]), &dir, 0);
+        let out = r.render(0.0, &Inputs { telemetry: None, history: &history, audio: AudioInput::default() }).to_vec();
+        let _ = std::fs::remove_dir_all(&dir);
+        let at = |x: usize| &out[(160 * 320 + x) * 4..][..3];
+        assert_eq!((at(40), at(280)), (&[0, 0, 255][..], &[255, 0, 0][..]));
     }
 
     #[test]

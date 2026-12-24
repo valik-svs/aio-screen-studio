@@ -43,6 +43,10 @@ export function hasMetricVariables(text: string): boolean {
   return METRIC_TOKENS.some((entry) => new RegExp(`\\{${entry.token}\\}`, "i").test(text));
 }
 
+export function hasGpuVariables(text: string): boolean {
+  return METRIC_TOKENS.some((entry) => entry.metric.startsWith("gpu") && new RegExp(`\\{${entry.token}\\}`, "i").test(text));
+}
+
 function padZero(num: number): string {
   return num < 10 ? `0${num}` : String(num);
 }

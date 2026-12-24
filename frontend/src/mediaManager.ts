@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { parseGIF, decompressFrames } from "gifuct-js";
+import { parseGIF, decompressFrame } from "gifuct-js";
 import type { AssetKind } from "./themeDocument";
 import { forgetThemeBakes } from "./layerBaking";
 import { forgetMaskConversions } from "./maskConversions";
@@ -12,6 +12,8 @@ interface BakedGifFrame {
 interface BakedGif {
   frames: BakedGifFrame[];
   totalDuration: number;
+  /** Wall-clock moment it was last drawn, or loaded. */
+  drawnAt: number;
 }
 
 const blobUrlCache = new Map<string, Promise<string>>();
@@ -81,13 +83,13 @@ export function getAssetBlobUrl(themeId: string, assetPath: string): Promise<str
   if (existing) return existing;
 
   const url = (async () => {
-    const bytes = await invoke<number[]>("read_theme_asset", { themeId, assetPath });
+    const bytes = await invoke<ArrayBuffer>("read_theme_asset", { themeId, assetPath });
     let mimeType = "image/png";
     if (assetPath.endsWith(".gif")) mimeType = "image/gif";
     else if (assetPath.endsWith(".jpg") || assetPath.endsWith(".jpeg")) mimeType = "image/jpeg";
     else if (assetPath.endsWith(".webp")) mimeType = "image/webp";
     else if (assetPath.endsWith(".bmp")) mimeType = "image/bmp";
-    return URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mimeType }));
+    return URL.createObjectURL(new Blob([bytes], { type: mimeType }));
   })();
   blobUrlCache.set(key, url);
   return url;
@@ -115,6 +117,11 @@ export function loadStaticImage(themeId: string, assetPath: string): Promise<HTM
   return promise;
 }
 
+/** The frames of one GIF together, 128 MB. A longer or larger one is kept smaller. */
+const GIF_PIXELS = 32 * 1024 * 1024;
+/** But never smaller than the panel. */
+const GIF_LEAST_SIDE = 320;
+
 export function loadBakedGif(themeId: string, assetPath: string): Promise<BakedGif> {
   const key = assetKey(themeId, assetPath);
   const cached = bakedGifCache.get(key);
@@ -122,28 +129,41 @@ export function loadBakedGif(themeId: string, assetPath: string): Promise<BakedG
 
   const promise = (async () => {
     if (!isTauri()) {
-      return { frames: [], totalDuration: 1000 };
+      return { frames: [], totalDuration: 1000, drawnAt: 0 };
     }
 
-    const bytes = await invoke<number[]>("read_theme_asset", {
-      themeId,
-      assetPath,
-    });
-
-    const uint8 = new Uint8Array(bytes);
-    const parsed = parseGIF(uint8.buffer);
-    const rawFrames = decompressFrames(parsed, true);
+    const parsed = parseGIF(await invoke<ArrayBuffer>("read_theme_asset", { themeId, assetPath }));
+    const pictures = parsed.frames.filter((frame) => "image" in frame);
+    const { width, height } = parsed.lsd;
+    const scale = Math.min(
+      1,
+      Math.max(Math.sqrt(GIF_PIXELS / (pictures.length * width * height)), GIF_LEAST_SIDE / Math.min(width, height)),
+    );
 
     const frames: BakedGifFrame[] = [];
     let totalDuration = 0;
 
     // Temporary compositor canvas to composite disposal modes
     const tempCanvas = document.createElement("canvas");
-    tempCanvas.width = parsed.lsd.width;
-    tempCanvas.height = parsed.lsd.height;
+    tempCanvas.width = width;
+    tempCanvas.height = height;
     const tempCtx = tempCanvas.getContext("2d")!;
+    // What the frame before asks to be done with it before the next is drawn.
+    let clearUp = () => {};
 
-    for (const raw of rawFrames) {
+    // Unpacked one at a time: all of them at once took as much memory again.
+    for (const picture of pictures) {
+      const raw = decompressFrame(picture, parsed.gct, true);
+      if (!raw) continue;
+      const { left, top } = raw.dims;
+      clearUp();
+      clearUp = () => {};
+      if (raw.disposalType === 2) {
+        clearUp = () => tempCtx.clearRect(left, top, raw.dims.width, raw.dims.height);
+      } else if (raw.disposalType === 3) {
+        const before = tempCtx.getImageData(0, 0, width, height);
+        clearUp = () => tempCtx.putImageData(before, 0, 0);
+      }
       // gifuct already converts the GIF centiseconds to milliseconds.
       const delay = raw.delay > 0 ? raw.delay : 100;
       totalDuration += delay;
@@ -157,13 +177,15 @@ export function loadBakedGif(themeId: string, assetPath: string): Promise<BakedG
       patchCanvas.height = raw.dims.height;
       patchCanvas.getContext("2d")!.putImageData(patchData, 0, 0);
 
-      tempCtx.drawImage(patchCanvas, raw.dims.left, raw.dims.top);
+      tempCtx.drawImage(patchCanvas, left, top);
 
       // Save composite frame
       const frameCanvas = document.createElement("canvas");
-      frameCanvas.width = parsed.lsd.width;
-      frameCanvas.height = parsed.lsd.height;
-      frameCanvas.getContext("2d")!.drawImage(tempCanvas, 0, 0);
+      frameCanvas.width = Math.round(width * scale);
+      frameCanvas.height = Math.round(height * scale);
+      const frameCtx = frameCanvas.getContext("2d")!;
+      frameCtx.imageSmoothingQuality = "high";
+      frameCtx.drawImage(tempCanvas, 0, 0, frameCanvas.width, frameCanvas.height);
 
       frames.push({ canvas: frameCanvas, delay });
     }
@@ -171,8 +193,10 @@ export function loadBakedGif(themeId: string, assetPath: string): Promise<BakedG
     const baked = {
       frames,
       totalDuration: totalDuration || 1000,
+      drawnAt: performance.now(),
     };
     readyGifs.set(key, baked);
+    mediaSweep ??= setInterval(sweepMedia, 2000);
     return baked;
   })();
 
@@ -226,7 +250,7 @@ function loadVideo(themeId: string, assetPath: string, layerId: string): Promise
     const now = performance.now();
     const player = { element, timestamp: null, movedAt: now, drawnAt: now };
     readyVideos.set(key, player);
-    videoSweep ??= setInterval(sweepVideos, 2000);
+    mediaSweep ??= setInterval(sweepMedia, 2000);
     return player;
   })();
 
@@ -236,23 +260,29 @@ function loadVideo(themeId: string, assetPath: string, layerId: string): Promise
 
 /** A video nobody has drawn for this long stops decoding, and later lets go of its file. */
 const VIDEO_PAUSE_MS = 2000;
-const VIDEO_RELEASE_MS = 30_000;
-let videoSweep: ReturnType<typeof setInterval> | null = null;
+const MEDIA_RELEASE_MS = 30_000;
+let mediaSweep: ReturnType<typeof setInterval> | null = null;
 
 /**
  * Stops the videos of layers that are gone: deleted, hidden, or in a theme that
- * is no longer open. One that is drawn again resumes or loads again.
+ * is no longer open, and frees their GIFs. One that is drawn again resumes or
+ * loads again.
  */
-function sweepVideos(): void {
+function sweepMedia(): void {
   const now = performance.now();
   for (const [key, player] of readyVideos) {
     const idle = now - player.drawnAt;
-    if (idle > VIDEO_RELEASE_MS) releaseVideo(key, player);
+    if (idle > MEDIA_RELEASE_MS) releaseVideo(key, player);
     else if (idle > VIDEO_PAUSE_MS && !player.element.paused) player.element.pause();
   }
-  if (readyVideos.size === 0 && videoSweep !== null) {
-    clearInterval(videoSweep);
-    videoSweep = null;
+  for (const [key, gif] of readyGifs) {
+    if (now - gif.drawnAt <= MEDIA_RELEASE_MS) continue;
+    readyGifs.delete(key);
+    bakedGifCache.delete(key);
+  }
+  if (readyVideos.size === 0 && readyGifs.size === 0 && mediaSweep !== null) {
+    clearInterval(mediaSweep);
+    mediaSweep = null;
   }
 }
 
@@ -351,7 +381,13 @@ export function peekMediaDrawable(
   const key = assetKey(themeId, assetPath);
   if (isAnimated(assetPath, kind)) {
     const gif = readyGifs.get(key);
-    return gif ? gifFrameAt(gif, timestamp, speed, loop) : null;
+    if (gif) {
+      gif.drawnAt = performance.now();
+      return gifFrameAt(gif, timestamp, speed, loop);
+    }
+    // Freed while nobody drew it: bring it back.
+    if (!bakedGifCache.has(key)) void preloadMedia(themeId, assetPath, kind, layerId);
+    return null;
   }
   return readyImages.get(key) ?? null;
 }
