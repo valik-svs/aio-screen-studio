@@ -37,12 +37,21 @@ export const PRESET_LABELS: Record<AnimationPreset, string> = {
   orbit: "Orbit",
   ripples: "Ripples",
   aurora: "Aurora",
-  lava: "Lava lamp",
+  lava: "Flat lava",
   harmonograph: "Harmonograph",
   life: "Game of Life",
   boids: "Flock",
   snow: "Snow",
+  wax: "Lava",
+  ink: "Ink",
+  ferro: "Ferrofluid",
+  curtain: "Northern lights",
+  dunes: "Dunes",
   plasma: "Silk",
+  fire: "Fire",
+  scope: "Phosphor",
+  shaft: "Shaft",
+  chladni: "Sound figures",
 };
 
 export type MetricStyle = "circular" | "bar" | "graph" | "oscilloscope";

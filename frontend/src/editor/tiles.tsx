@@ -45,8 +45,11 @@ function tileLayer(id: string, type: LayerType, width: number, height: number, c
 }
 
 /** Richest first: the line patterns are the ones people know from everywhere. */
-const PRESET_ORDER: AnimationPreset[] = [
-  "plasma", "lava", "harmonograph", "aurora", "matrix", "life", "boids", "snow", "starfield", "waves", "bars", "ripples", "orbit",
+const MATERIAL_ORDER: AnimationPreset[] = [
+  "wax", "ink", "ferro", "curtain", "dunes", "plasma", "fire", "scope", "shaft", "chladni",
+];
+const SIMPLE_ORDER: AnimationPreset[] = [
+  "lava", "harmonograph", "aurora", "matrix", "life", "boids", "snow", "starfield", "waves", "bars", "ripples", "orbit",
 ];
 
 function AnimationPicture({ preset, content }: { preset: AnimationPreset; content?: Record<string, unknown> }) {
@@ -90,9 +93,9 @@ export function AnimationTiles({
   onPick: (preset: AnimationPreset) => void;
   onTry?: (preset: AnimationPreset | null) => void;
 }) {
-  return (
-    <div className="tiles tiles-animation" role="group" aria-label={t("Animation")}>
-      {PRESET_ORDER.map((preset) => (
+  const tiles = (presets: AnimationPreset[], label: string) => (
+    <div className="tiles tiles-animation" role="group" aria-label={t(label)}>
+      {presets.map((preset) => (
         <button
           key={preset}
           type="button"
@@ -107,6 +110,13 @@ export function AnimationTiles({
         </button>
       ))}
     </div>
+  );
+  return (
+    <>
+      {tiles(MATERIAL_ORDER, "Animation")}
+      <span className="group-title">{t("Simple line animations")}</span>
+      {tiles(SIMPLE_ORDER, "Simple line animations")}
+    </>
   );
 }
 

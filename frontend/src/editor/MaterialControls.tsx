@@ -1,23 +1,25 @@
 import { SliderField } from "./controls";
 import { t } from "../i18n";
-import { MATERIAL_DRIVERS, MATERIAL_LOOKS, PLASMA_KNOBS, readMaterialConfig } from "../materials";
+import { MATERIALS, MATERIAL_DRIVERS, readMaterialConfig, type MaterialPreset } from "../materials";
 import { metricDefinition } from "../telemetry";
 import { readAnimationConfig } from "../themeDocument";
 
 interface Props {
+  preset: MaterialPreset;
   content: Record<string, unknown>;
   onPatchContent: (patch: Record<string, unknown>) => void;
 }
 
 /** Look, sliders and heat source of a material animation. */
-export function MaterialControls({ content, onPatchContent }: Props) {
-  const { knobs, look, driver } = readMaterialConfig(content);
+export function MaterialControls({ preset, content, onPatchContent }: Props) {
+  const { knobs, look, driver } = readMaterialConfig(preset, content);
+  const { looks, knobs: sliders } = MATERIALS[preset];
   const { speed, audioSource, reaction, audioSensitivity } = readAnimationConfig(content);
   const source = audioSource === "system" ? "sound" : driver;
   return (
     <>
       <div className="looks" role="radiogroup" aria-label={t("Colors")}>
-        {MATERIAL_LOOKS.map(({ name, stops }, index) => (
+        {looks.map(({ name, swatch }, index) => (
           <button
             key={name}
             type="button"
@@ -27,11 +29,11 @@ export function MaterialControls({ content, onPatchContent }: Props) {
             title={t(name)}
             onClick={() => onPatchContent({ look: index })}
           >
-            {stops.slice(1, 4).map((stop) => <i key={stop} style={{ background: stop }} />)}
+            {swatch.map((color) => <i key={color} style={{ background: color }} />)}
           </button>
         ))}
       </div>
-      {PLASMA_KNOBS.map((knob, index) => (
+      {sliders.map((knob, index) => (
         <div key={knob.label} className="knob">
           <SliderField
             label={knob.label}

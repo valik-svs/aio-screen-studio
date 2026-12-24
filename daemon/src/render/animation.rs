@@ -10,7 +10,7 @@ use std::f32::consts::{PI, TAU};
 use tiny_skia::{Color, LineCap, Pixmap, PremultipliedColorU8, Transform};
 
 use super::canvas::{arc, circle, color_or, fade, parse_color, polyline, premultiply, Surface};
-use super::material::{self, Material};
+use super::material;
 use super::text::{Align, Baseline, FontSpec, Fonts};
 use super::theme::{noise, Content, Layer};
 use super::Inputs;
@@ -36,9 +36,8 @@ pub struct Config {
     smooth: bool,
 }
 
-const PRESETS: [&str; 13] = [
+const PRESETS: [&str; 12] = [
     "matrix", "starfield", "waves", "bars", "orbit", "ripples", "aurora", "lava", "harmonograph", "life", "boids", "snow",
-    "plasma",
 ];
 
 fn default_color2(preset: &str) -> &'static str {
@@ -73,7 +72,7 @@ impl Config {
     pub fn read(layer: &Layer) -> Self {
         let c = &layer.content;
         let preset = c.text("preset", "matrix");
-        let preset = if PRESETS.contains(&preset.as_str()) { preset } else { "matrix".into() };
+        let preset = if PRESETS.contains(&preset.as_str()) || material::PRESETS.contains(&preset.as_str()) { preset } else { "matrix".into() };
         let color_css = c.text("color", "#57d98a");
         let color2 = c.text("color2", default_color2(&preset));
         let reaction = c.text("reaction", "volume");
@@ -102,7 +101,7 @@ impl Config {
     }
 
     pub fn uses_telemetry(&self, layer: &Layer) -> bool {
-        self.preset == "plasma" && !self.audio && material::driver(layer).is_some()
+        material::PRESETS.contains(&self.preset.as_str()) && !self.audio && material::driver(layer).is_some()
     }
 }
 
@@ -196,7 +195,7 @@ pub struct AnimState {
     buffer: Option<Pixmap>,
     trail: Option<Pixmap>,
     rng: Option<Rng>,
-    material: Option<Material>,
+    material: Option<material::State>,
 }
 
 impl AnimState {
@@ -258,9 +257,9 @@ pub fn draw(s: &mut Surface, fonts: &mut Fonts, state: &mut AnimState, layer: &L
         "orbit" => orbit(s, &f),
         "ripples" => ripples(s, &f),
         "aurora" => aurora(s, &f),
-        "plasma" => {
+        preset if material::PRESETS.contains(&preset) => {
             let sound = cfg.audio.then_some(f.level);
-            material::draw_plasma(s, &mut state.material, layer, timestamp, cfg.speed, sound, inputs)
+            material::draw(s, &mut state.material, preset, layer, timestamp, cfg.speed, sound, inputs)
         }
         _ => bars(s, &f, inputs),
     }

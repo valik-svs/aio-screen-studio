@@ -1,3 +1,5 @@
+import { MATERIAL_PRESETS } from "./materials";
+
 export const THEME_DOCUMENT_VERSION = 1 as const;
 export const LCD_CANVAS_SIZE = 320 as const;
 
@@ -367,7 +369,7 @@ export function nextLayerNumber(layers: ThemeLayer[], type: LayerType, prefix: s
 export const ANIMATION_PRESETS = [
   "matrix", "starfield", "waves", "bars", "orbit", "ripples", "aurora",
   "lava", "harmonograph", "life", "boids", "snow",
-  "plasma",
+  ...MATERIAL_PRESETS,
 ] as const;
 export type AnimationPreset = (typeof ANIMATION_PRESETS)[number];
 
@@ -388,8 +390,17 @@ export const ANIMATION_PRESET_COLORS: Record<AnimationPreset, { color: string; c
   life: { color: "#8dff9a", color2: "#1f6b8f" },
   boids: { color: "#ffffff", color2: "#5ec8ff" },
   snow: { color: "#ffffff", color2: "#a9c8ff" },
-  // Painted from its own palettes: see `materials.ts`.
+  // Painted from their own palettes: see `materials/`.
+  wax: { color: "#ffc65a", color2: "#a3200c" },
+  ink: { color: "#142247", color2: "#efeade" },
+  ferro: { color: "#f7cdb4", color2: "#8d2516" },
+  curtain: { color: "#b9ffc0", color2: "#1a8f86" },
+  dunes: { color: "#f8e0b4", color2: "#c98f56" },
   plasma: { color: "#c14a5a", color2: "#35244f" },
+  fire: { color: "#ffa032", color2: "#da3a14" },
+  scope: { color: "#86e2c4", color2: "#0a4545" },
+  shaft: { color: "#ffa032", color2: "#5e1010" },
+  chladni: { color: "#ffd152", color2: "#5c2e08" },
 };
 
 export interface AnimationConfig {

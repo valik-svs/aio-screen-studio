@@ -624,8 +624,8 @@ mod tests {
             for _ in 0..100 { r.render(0.0, &inputs); }
             println!("empty layer: {:.3} ms", began.elapsed().as_secs_f64() * 10.0);
         }
-        let presets = ["matrix", "starfield", "waves", "bars", "orbit", "ripples", "aurora", "lava", "harmonograph", "life", "boids", "snow", "plasma"];
-        for preset in presets {
+        let presets = ["matrix", "starfield", "waves", "bars", "orbit", "ripples", "aurora", "lava", "harmonograph", "life", "boids", "snow"];
+        for preset in presets.into_iter().chain(material::PRESETS) {
             let t = theme(vec![layer("a", "animation", 0.0, 0.0, 320.0, 320.0, json!({ "preset": preset }))]);
             let mut r = Renderer::new(t, &dir, 0);
             let inputs = Inputs { telemetry: Some(&snap), history: &history, audio: AudioInput { level: 1.0, ..Default::default() } };
