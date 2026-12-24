@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Toaster, showToast } from "./toasts";
 import type { ThemeStarter } from "./useThemes";
-import { Copy, Download, Pencil, Plus, Settings, Trash2, Upload, X } from "lucide-react";
+import { Copy, Download, Grid2x2, Grid3x3, List, Monitor, Pencil, Plus, Settings, Trash2, Upload, X } from "lucide-react";
 import { useDeviceStatus } from "./useDeviceStatus";
 import { useThemes } from "./useThemes";
 import { useSettings } from "./useSettings";
 import { setLanguage, t } from "./i18n";
 import { EditorView } from "./editor/EditorView";
 import { FontSettings } from "./FontSettings";
-import { ThemeCardFace } from "./ThemeCardFace";
+import { useGalleryView } from "./galleryView";
 import { ThemeTransferNotice, useThemeTransfer } from "./ThemeTransfer";
 import { subscribeLiveClock } from "./liveClock";
 import { useTelemetry } from "./telemetry";
@@ -40,7 +40,8 @@ export function App() {
   // Applied during render so every child translates with the chosen language.
   setLanguage(appSettings.language);
 
-  const themeStore = useThemes();
+  const themeStore = useThemes(appSettings.language);
+  const [galleryView, setGalleryView] = useGalleryView();
   const themeTransfer = useThemeTransfer(themeStore.loadThemes);
   const settingsDialog = useRef<HTMLDialogElement>(null);
   const deleteThemeDialog = useRef<HTMLDialogElement>(null);
@@ -272,6 +273,24 @@ export function App() {
                 <p>{t("Your saved screen compositions.")}</p>
               </div>
               {themeStore.themes.length > 0 && <div className="themes-heading-actions">
+                <div className="segmented gallery-views" role="group" aria-label={t("View")}>
+                  {([
+                    ["grid", "Grid", Grid2x2],
+                    ["small", "Small grid", Grid3x3],
+                    ["list", "List", List],
+                  ] as const).map(([view, label, Icon]) => (
+                    <button
+                      key={view}
+                      type="button"
+                      aria-label={t(label)}
+                      title={t(label)}
+                      aria-pressed={galleryView === view}
+                      onClick={() => setGalleryView(view)}
+                    >
+                      <Icon size={17} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
                 <button
                   className="secondary-button"
                   type="button"
@@ -337,9 +356,11 @@ export function App() {
             )}
 
             {themeStore.themes.length > 0 && (
-              <div className="theme-grid" aria-label={t("Themes")}>
+              <div className="theme-grid" data-view={galleryView} aria-label={t("Themes")}>
                 {themeStore.themes.map((theme) => {
                   const isApplied = themeStore.appliedThemeId === theme.id;
+                  const thumbnail = themeStore.thumbnails[theme.id];
+                  const layers = themeStore.layerCounts[theme.id];
                   return (
                     <article
                       className="theme-card"
@@ -359,7 +380,14 @@ export function App() {
                           })
                         }
                       >
-                        <ThemeCardFace id={theme.id} name={theme.name} thumbnail={themeStore.thumbnails[theme.id]} moving={windowShown} />
+                        <div className="theme-preview" aria-hidden="true">
+                          {thumbnail ? <img src={thumbnail} alt="" className="theme-card-thumb" /> : <span />}
+                        </div>
+                        <div className="theme-card-text">
+                          <h2 title={theme.name}>{theme.name}</h2>
+                          {/* A space holds the line, so cards do not grow when their themes load. */}
+                          <p>{layers === undefined ? "\u00a0" : `${t("layers")}: ${layers}`}</p>
+                        </div>
                       </button>
                       <div className="theme-card-actions">
                         {isApplied ? (
@@ -378,7 +406,8 @@ export function App() {
                             }}
                             title={t("Show on screen")}
                           >
-                            {t("Put on screen")}
+                            <Monitor size={15} aria-hidden="true" />
+                            <span>{t("Put on screen")}</span>
                           </button>
                         )}
                         <span className="card-actions-spacer" />

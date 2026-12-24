@@ -218,6 +218,39 @@ async function perSecond(count, seconds = 3) {
 
 const CHECKS = [
   {
+    // Every card used to be a live picture, and all of them shared one drawing
+    // a frame: the more themes, the more they jerked.
+    name: "The gallery shows still pictures",
+    themes: () => [
+      theme(1, [animation(1)]),
+      theme(2, [video(1)]),
+      theme(3, [layer(1, "metrics", { metric: "cpu_usage", style: "circular" })]),
+      theme(4, [capture(1, 10)]),
+    ],
+    async run(page, expect) {
+      const pictures = () => page.locator(".theme-card-thumb").evaluateAll((all) => all.map((image) => image.src));
+      await page.waitForFunction(() => document.querySelectorAll(".theme-card-thumb").length === 4);
+      await sleep(1000);
+      const before = await pictures();
+      const empty = await page.locator(".theme-card-thumb").evaluateAll((all) =>
+        all.filter((image) => {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 320;
+          const context = canvas.getContext("2d");
+          context.drawImage(image, 0, 0);
+          return context.getImageData(0, 0, 320, 320).data.every((value, at) => at % 4 === 3 || value < 40);
+        }).length,
+      );
+      expect("cards with nothing to see on them", empty, (n) => n === 0);
+      await page.locator(".theme-card-select").first().click();
+      await sleep(3000);
+      expect("cards that changed in 3 s, one of them clicked", (await pictures()).filter((src, at) => src !== before[at]).length, (n) => n === 0);
+      expect("captures of the screen", await calls(page, "capture_source_frame"), (n) => n === 0);
+      const playing = await page.evaluate(() => window.load.videos.filter((item) => !item.paused).length);
+      expect("videos playing", playing, (n) => n === 0);
+    },
+  },
+  {
     // Saving replaced the draft with what had been saved, typed over or not.
     name: "Typing while a slow save is under way",
     themes: () => [theme(1, [text(1, "Hello", box(60, 100, 200, 100))])],
@@ -340,7 +373,8 @@ const CHECKS = [
   },
   {
     // Closed to the tray, the window lives on to draw what the daemon cannot,
-    // and kept the whole gallery moving with nobody there to see it.
+    // and kept the whole gallery moving with nobody there to see it. The gallery
+    // stands still now, open or not.
     name: "The window closed to the tray draws only for the panel",
     themes: () => [theme(1, [video(1)]), theme(2, [animation(1)]), theme(3, [animation(1)])],
     applied: true,
@@ -348,14 +382,14 @@ const CHECKS = [
       await sleep(2000);
       const painted = () => page.evaluate(() => window.load.painted);
       const frames = () => calls(page, "applied_theme_frame_raw");
-      expect("gallery drawings a second while it is open", await perSecond(painted), (n) => n >= 10);
+      expect("gallery drawings a second while it is open", await perSecond(painted), (n) => n === 0);
       await page.evaluate(() => window.load.show(false));
       await sleep(500);
       expect("gallery drawings a second once closed", await perSecond(painted), (n) => n === 0);
       expect("frames a second for the panel", await perSecond(frames), (n) => n >= 10 && n <= 35);
       await page.evaluate(() => window.load.show(true));
       await sleep(500);
-      expect("gallery drawings a second once it is back", await perSecond(painted), (n) => n >= 10);
+      expect("gallery drawings a second once it is back", await perSecond(painted), (n) => n === 0);
     },
   },
   {
@@ -409,9 +443,8 @@ const CHECKS = [
     async run(page, expect) {
       await sleep(2000);
       const painted = () => page.evaluate(() => window.load.painted);
-      // One layer drawn is one drawing: two and one of them, once a second.
-      expect("gallery drawings a second", await perSecond(painted, 4), (n) => n >= 2 && n <= 7);
-      expect("readings a second", await perSecond(() => calls(page, "get_telemetry"), 4), (n) => n >= 0.5 && n <= 1.5);
+      expect("gallery drawings a second", await perSecond(painted, 4), (n) => n === 0);
+      expect("readings the gallery asks for", await calls(page, "get_telemetry"), (n) => n === 0);
       expect("readings that ask the graphics card", await calls(page, "gpu"), (n) => n === 0);
       await page.locator(".theme-card-select").first().dblclick();
       await page.locator(".editor-bar").waitFor();

@@ -128,6 +128,12 @@ function stateFor<T>(key: string, kind: string, create: () => T): T {
   return data;
 }
 
+/** Drops what the effect drawn under `key` keeps between frames. */
+export function forgetEffect(key: string): void {
+  states.delete(key);
+  for (const name of surfaces.keys()) if (name.startsWith(`${key}|`)) surfaces.delete(name);
+}
+
 /**
  * How many fixed ticks to run now. Keyed by the layer clock, not by calls, so
  * an editor preview and a frame for the panel drawn at the same instant step

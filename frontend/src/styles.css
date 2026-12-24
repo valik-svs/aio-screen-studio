@@ -770,11 +770,35 @@ h1 { font-size: 26px; font-weight: 600; letter-spacing: -.3px; margin: 0; }
 .theme-card[data-selected=true] { box-shadow: 0 0 0 2px var(--border); }
 .theme-card[data-applied=true] { box-shadow: 0 0 0 2px var(--connected); }
 .theme-preview { border: 0; border-radius: 6px; margin-bottom: 10px; }
-.theme-card-thumb,.theme-card-live { grid-area: 1 / 1; width: 100%; height: 100%; display: block; }
 .theme-card p { font-size: 12px; line-height: 1.5; }
 .on-screen-badge { text-transform: none; letter-spacing: 0; font-size: 12px; background: var(--connected); color: #04210f; border: 0; }
 .on-screen-badge .badge-dot { display: none; }
 .apply-btn { color: var(--text); }
+.apply-btn svg { display: none; }
+.theme-card-text { display: block; min-width: 0; }
+.gallery-views button { display: grid; place-items: center; flex: none; width: 38px; height: 36px; }
+
+/* The small grid: the picture, the name and a row of icons. */
+.theme-grid[data-view=small] { gap: 12px; grid-template-columns: repeat(auto-fill,minmax(176px,1fr)); }
+.theme-grid[data-view=small] .theme-card { padding: 8px; }
+.theme-grid[data-view=small] .theme-preview { margin-bottom: 8px; }
+.theme-grid[data-view=small] h2 { margin: 0; font-size: 13px; }
+.theme-grid[data-view=small] p { display: none; }
+.theme-grid[data-view=small] .theme-card-actions { margin-top: 8px; }
+.theme-grid[data-view=small] .icon-action,.theme-grid[data-view=small] .apply-btn { flex: none; width: 28px; height: 28px; padding: 0; }
+.theme-grid[data-view=small] .apply-btn { display: grid; place-items: center; margin: 0; }
+.theme-grid[data-view=small] .apply-btn svg { display: block; }
+.theme-grid[data-view=small] .apply-btn span { display: none; }
+.theme-grid[data-view=small] .on-screen-badge { top: 14px; right: 14px; }
+
+/* The list: one theme a row, with everything the card has. */
+.theme-grid[data-view=list] { gap: 6px; grid-template-columns: minmax(0,1fr); }
+.theme-grid[data-view=list] .theme-card { display: flex; align-items: center; gap: 14px; padding: 8px 14px 8px 8px; }
+.theme-grid[data-view=list] .theme-card-select { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; }
+.theme-grid[data-view=list] .theme-preview { flex: none; width: 64px; margin: 0; }
+.theme-grid[data-view=list] .theme-card-actions { flex: none; margin: 0; }
+.theme-grid[data-view=list] .on-screen-badge { position: static; margin-right: 8px; }
+.theme-grid[data-view=list] .apply-btn { margin-right: 8px; }
 .toast { background: var(--raised); }
 
 /* Narrower windows. */
@@ -804,7 +828,7 @@ h1 { font-size: 26px; font-weight: 600; letter-spacing: -.3px; margin: 0; }
   .properties-body { overflow: visible; }
   .properties .tiles-animation { grid-template-columns: repeat(auto-fill,minmax(76px,1fr)); }
   .properties .tiles-metric { grid-template-columns: repeat(4,minmax(0,1fr)); }
-  .theme-grid { grid-template-columns: repeat(auto-fill,minmax(160px,1fr)); }
+  .theme-grid[data-view=grid] { grid-template-columns: repeat(auto-fill,minmax(160px,1fr)); }
   main { padding: 18px 16px; }
 }
 @media (max-width: 600px) {

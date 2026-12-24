@@ -24,7 +24,8 @@ import {
   type ThemeDocument,
 } from "./themeDocument";
 import type { LayerPosition } from "./canvasGeometry";
-import { preloadThemeMedia, preloadThemeMediaOnce, renderThemeToRgba, renderThemeThumbnail } from "./frameRenderer";
+import { preloadThemeMedia, preloadThemeMediaOnce, renderThemeToRgba } from "./frameRenderer";
+import { renderThemeThumbnail } from "./themeThumbnail";
 import { fileExtension, forgetThemeMedia, mediaKindForFile } from "./mediaManager";
 import { loadThemeFile, saveThemeFile } from "./themeFiles";
 import { t } from "./i18n";
@@ -86,7 +87,7 @@ async function storeAsset(themeId: string, file: File, kind: string): Promise<Th
   });
 }
 
-export function useThemes() {
+export function useThemes(language: "ru" | "en") {
   const [themes, setThemes] = useState<ThemeSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -182,12 +183,37 @@ export function useThemes() {
     }
   }
 
+  const [layerCounts, setLayerCounts] = useState<Record<string, number>>({});
+  /** The latest picture asked for of each theme: an older one that is late is dropped. */
+  const cardRequests = useRef<Record<string, number>>({});
+
+  /**
+   * Puts a theme as it is stored on its gallery card. The card stands still, so
+   * this runs only when the theme is read, made or saved.
+   */
+  async function showOnCard(theme: ThemeDocument): Promise<void> {
+    const { id } = theme;
+    const request = (cardRequests.current[id] ?? 0) + 1;
+    cardRequests.current[id] = request;
+    setLayerCounts((counts) => ({ ...counts, [id]: theme.layers.length }));
+    try {
+      const picture = await renderThemeThumbnail(theme);
+      if (cardRequests.current[id] !== request) return;
+      setThumbnails((pictures) => ({ ...pictures, [id]: picture }));
+      const key = `aio_thumb_${id}`;
+      if (localStorage.getItem(key) !== picture) localStorage.setItem(key, picture);
+    } catch {
+      // The card keeps the picture it had.
+    }
+  }
+
   async function duplicateTheme(id: string) {
     if (!isTauri() || catalogPending.current || savingLayer) return;
     catalogPending.current = true; setCatalogBusy(true); setError(null);
     try {
       const copy = await invoke<ThemeDocument>("duplicate_theme", { id });
       setThemes(current => [...current, { id: copy.id, name: copy.name, version: copy.version }]);
+      void showOnCard(copy);
     } catch { setError("Could not duplicate the theme."); }
     finally { catalogPending.current = false; setCatalogBusy(false); }
   }
@@ -198,6 +224,7 @@ export function useThemes() {
     try {
       await invoke("delete_theme", { id, confirmed: true });
       forgetThemeMedia(id);
+      cardRequests.current[id] = (cardRequests.current[id] ?? 0) + 1;
       setThemes(current => current.filter(theme => theme.id !== id));
       try {
         localStorage.removeItem(`aio_thumb_${id}`);
@@ -233,6 +260,28 @@ export function useThemes() {
     return saveLayerDocument(document, ++selectedRequest.current, "Could not save the changes. Check the fields and try again.");
   }
 
+  /**
+   * Summaries do not contain artwork. This fills the gallery in the background,
+   * including themes that have never been selected on this computer.
+   */
+  async function fillCards(listed: ThemeSummary[]) {
+    const request = ++thumbnailRequest.current;
+    for (const summary of listed) {
+      if (request !== thumbnailRequest.current) return;
+      try {
+        await showOnCard(await loadThemeFile(summary.id));
+      } catch {
+        // One missing or damaged theme should not blank the other cards.
+      }
+    }
+  }
+
+  // The days and months on the pictures are in the language of the window, which
+  // is read from the settings after the first of them are made.
+  useEffect(() => {
+    if (themes.length > 0) void fillCards(themes);
+  }, [language]);
+
   async function loadThemes() {
     if (!isTauri()) {
       setError("Theme storage is available in the desktop app.");
@@ -249,24 +298,7 @@ export function useThemes() {
       ]);
       setThemes(listed);
       setAppliedThemeId(appliedId);
-      const request = ++thumbnailRequest.current;
-      // Summaries do not contain artwork. Fill the gallery in the background,
-      // including themes that have never been selected on this computer.
-      void (async () => {
-        for (const summary of listed) {
-          if (request !== thumbnailRequest.current) return;
-          try {
-            const document = await loadThemeFile(summary.id);
-            await preloadThemeMedia(document);
-            if (request !== thumbnailRequest.current) return;
-            const thumb = renderThemeThumbnail(document);
-            setThumbnails((current) => ({ ...current, [summary.id]: thumb }));
-            try { localStorage.setItem(`aio_thumb_${summary.id}`, thumb); } catch {}
-          } catch {
-            // One missing or damaged theme should not blank the other cards.
-          }
-        }
-      })();
+      void fillCards(listed);
     } catch {
       setError("Themes are unavailable right now.");
     } finally {
@@ -312,11 +344,7 @@ export function useThemes() {
         ...current,
         { id: created.id, name: created.name, version: created.version },
       ]);
-      try {
-        const thumb = renderThemeThumbnail(created);
-        setThumbnails(prev => ({ ...prev, [created.id]: thumb }));
-        localStorage.setItem(`aio_thumb_${created.id}`, thumb);
-      } catch {}
+      void showOnCard(created);
       return created.id;
     } catch {
       setError("Could not create a theme. Please try again.");
@@ -341,11 +369,6 @@ export function useThemes() {
       const theme = await loadThemeFile(id);
       if (request === selectedRequest.current) {
         setSelectedTheme(theme);
-        try {
-          const thumb = renderThemeThumbnail(theme);
-          setThumbnails(prev => ({ ...prev, [theme.id]: thumb }));
-          localStorage.setItem(`aio_thumb_${theme.id}`, thumb);
-        } catch {}
       }
     } catch {
       if (request === selectedRequest.current) {
@@ -895,12 +918,7 @@ export function useThemes() {
         setFutureDocuments([]);
         setSelectedTheme(saved);
         setThemes(current => current.map(theme => theme.id === saved.id ? { id: saved.id, name: saved.name, version: saved.version } : theme));
-        try {
-          await preloadThemeMedia(saved);
-          const thumb = renderThemeThumbnail(saved);
-          setThumbnails(prev => ({ ...prev, [saved.id]: thumb }));
-          localStorage.setItem(`aio_thumb_${saved.id}`, thumb);
-        } catch {}
+        void showOnCard(saved);
       }
       return true;
     } catch {
@@ -920,11 +938,6 @@ export function useThemes() {
       const rgba = renderThemeToRgba(theme, performance.now(), rotation);
       await invoke("apply_theme_frame", { id: theme.id, rgba: Array.from(rgba) });
       setAppliedThemeId(theme.id);
-      try {
-        const thumb = renderThemeThumbnail(theme);
-        setThumbnails((prev) => ({ ...prev, [theme.id]: thumb }));
-        localStorage.setItem(`aio_thumb_${theme.id}`, thumb);
-      } catch {}
       return true;
     } catch (err) {
       setSelectedThemeError(typeof err === "string" ? err : "Could not apply theme to screen.");
@@ -945,12 +958,7 @@ export function useThemes() {
           theme.id === saved.id ? { id: saved.id, name: saved.name, version: saved.version } : theme
         )
       );
-      try {
-        await preloadThemeMedia(saved);
-        const thumb = renderThemeThumbnail(saved);
-        setThumbnails((previous) => ({ ...previous, [saved.id]: thumb }));
-        localStorage.setItem(`aio_thumb_${saved.id}`, thumb);
-      } catch {}
+      void showOnCard(saved);
       return saved;
     } catch (error) {
       setSelectedThemeError(typeof error === "string" ? error : "The theme could not be saved.");
@@ -1098,6 +1106,7 @@ export function useThemes() {
     appliedInDaemon,
     applyingTheme,
     thumbnails,
+    layerCounts,
     applyTheme,
     applyThemeById,
     persistTheme,

@@ -272,6 +272,15 @@ interface MaterialState {
 
 const states = new Map<string, MaterialState>();
 
+/** Whether the material drawn under `key` has yet to settle: until then it is not worth a look. */
+export function materialSettling(key: string): boolean {
+  return (states.get(key)?.warm ?? 0) > 0;
+}
+
+export function forgetMaterial(key: string): void {
+  states.delete(key);
+}
+
 /** Some materials need a few hundred ms of settling: it is spread over frames, this many ms in each. */
 const SETTLING = 10;
 

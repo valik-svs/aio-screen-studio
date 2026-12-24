@@ -258,6 +258,51 @@ function loadVideo(themeId: string, assetPath: string, layerId: string): Promise
   return promise;
 }
 
+/** A video that will not open must not hold up the pictures after it. */
+const STILL_WAIT_MS = 10_000;
+
+/**
+ * One picture out of a video, a moment in: many begin with black. It has an
+ * element of its own, so a layer playing the same file is left alone.
+ */
+export async function videoStill(themeId: string, assetPath: string): Promise<CanvasImageSource | null> {
+  const element = document.createElement("video");
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const url = await getAssetBlobUrl(themeId, assetPath);
+    const happens = (event: "loadeddata" | "seeked", start: () => void) =>
+      new Promise<void>((resolve, reject) => {
+        element.addEventListener(event, () => resolve(), { once: true });
+        element.addEventListener("error", () => reject(new Error(`Could not decode video ${assetPath}`)), { once: true });
+        start();
+      });
+    const tooLong = new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error(`Video ${assetPath} took too long`)), STILL_WAIT_MS);
+    });
+    element.muted = true;
+    element.preload = "auto";
+    await Promise.race([happens("loadeddata", () => void (element.src = url)), tooLong]);
+    if (Number.isFinite(element.duration)) {
+      await Promise.race([happens("seeked", () => void (element.currentTime = Math.min(1, element.duration / 3))), tooLong]);
+    }
+    const { videoWidth: width, videoHeight: height } = element;
+    if (!width || !height) return null;
+    const scale = Math.min(1, 640 / Math.min(width, height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    canvas.getContext("2d")!.drawImage(element, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  } catch (err) {
+    console.warn(`No still picture of ${assetPath}:`, err);
+    return null;
+  } finally {
+    clearTimeout(timeout);
+    element.removeAttribute("src");
+    element.load();
+  }
+}
+
 /** A video nobody has drawn for this long stops decoding, and later lets go of its file. */
 const VIDEO_PAUSE_MS = 2000;
 const MEDIA_RELEASE_MS = 30_000;

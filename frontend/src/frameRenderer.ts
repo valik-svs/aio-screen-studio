@@ -14,14 +14,14 @@ import {
 import { resolveDynamicText } from "./textVariables";
 import { hasTextEffects, readTextEffects } from "./textEffects";
 import { userFontsReady } from "./fonts";
-import { isPlayable, peekMediaDrawable, preloadMedia } from "./mediaManager";
+import { isPlayable, isVideo, peekMediaDrawable, preloadMedia } from "./mediaManager";
 import { luminanceMask } from "./maskConversions";
 import { audioBands, audioLevel, audioSourceActive } from "./audioLevel";
 import { bakeLayer, endBakingFrame, primeBakedLayers, takeBakedLayer } from "./layerBaking";
 import { captureFrame } from "./captureManager";
 import { layerTime } from "./playbackClock";
-import { drawMaterial, isMaterial, readMaterialConfig } from "./materials";
-import { drawProceduralEffect } from "./proceduralEffects";
+import { drawMaterial, forgetMaterial, isMaterial, readMaterialConfig } from "./materials";
+import { drawProceduralEffect, forgetEffect } from "./proceduralEffects";
 import {
   getLatestTelemetry,
   metricDefinition,
@@ -396,18 +396,47 @@ function applyColorFilter(
   surface.ctx.restore();
 }
 
+/**
+ * One moment of a theme, drawn beside the live ones without disturbing them: it
+ * has its own layer clock, animation state and readings, and plays no video.
+ */
+export interface StillMoment {
+  /** Where every layer stands, in milliseconds of its own clock. */
+  time: number;
+  /** Prefix that keeps the state of its animations apart from the live ones. */
+  key: string;
+  level: number;
+  /** One picture of each video, by asset path. */
+  videos: ReadonlyMap<string, CanvasImageSource>;
+  /** Readings for the graphs, oldest first. */
+  history: (metric: MetricKey) => number[];
+}
+
+/** `still` takes a video's picture from the moment instead of its player. */
+function mediaDrawable(
+  themeId: string,
+  assetPath: string,
+  kind: string,
+  layer: ThemeLayer,
+  timestamp: number,
+  still: StillMoment | undefined
+): CanvasImageSource | null {
+  if (still && isVideo(assetPath, kind)) return still.videos.get(assetPath) ?? null;
+  const speed = typeof layer.content.speed === "number" ? layer.content.speed : 1;
+  return peekMediaDrawable(themeId, assetPath, kind, layer.id, timestamp, speed, layer.content.loop !== false);
+}
+
 function drawMediaLayer(
   ctx: CanvasRenderingContext2D,
   themeId: string,
   layer: ThemeLayer,
-  timestamp: number
+  timestamp: number,
+  still?: StillMoment
 ) {
   const assetPath = typeof layer.content.assetPath === "string" ? layer.content.assetPath : "";
   if (!assetPath) return;
   const kind = typeof layer.content.kind === "string" ? layer.content.kind : "image";
-  const speed = typeof layer.content.speed === "number" ? layer.content.speed : 1;
-  const loop = layer.content.loop !== false;
-  const drawable = peekMediaDrawable(themeId, assetPath, kind, layer.id, timestamp, speed, loop);
+  const drawable = mediaDrawable(themeId, assetPath, kind, layer, timestamp, still);
   if (!drawable) return;
 
   const size = drawableSize(drawable);
@@ -501,7 +530,8 @@ function drawNoData(ctx: CanvasRenderingContext2D, width: number, height: number
 export function drawMetricsLayer(
   ctx: CanvasRenderingContext2D,
   layer: ThemeLayer,
-  snapshot: TelemetrySnapshot | null
+  snapshot: TelemetrySnapshot | null,
+  history: (metric: MetricKey) => (number | null)[] = metricHistory
 ) {
   const { width, height } = layer.transform;
   const config = metricsContent(layer);
@@ -519,7 +549,7 @@ export function drawMetricsLayer(
   const valueFont = (automatic: number) => (config.valueSize > 0 ? config.valueSize : automatic);
 
   if (config.style === "graph" || config.style === "oscilloscope") {
-    const samples = metricHistory(config.metric).filter((sample): sample is number => sample !== null);
+    const samples = history(config.metric).filter((sample): sample is number => sample !== null);
     const points = samples.slice(-Math.max(8, Math.min(Math.round(width), config.historySeconds)));
 
     ctx.strokeStyle = config.track;
@@ -667,6 +697,13 @@ function loudSeconds(key: string, seconds: number, level: number): number {
   if (!loudClocks.has(key) && loudClocks.size > 48) loudClocks.clear();
   loudClocks.set(key, clock);
   return clock.loud;
+}
+
+/** Drops the running state of an animation drawn under `key`. */
+export function forgetAnimation(key: string): void {
+  loudClocks.delete(key);
+  forgetMaterial(key);
+  forgetEffect(key);
 }
 
 /**
@@ -951,7 +988,8 @@ function drawLayerContent(
   theme: ThemeDocument,
   layer: ThemeLayer,
   now: number,
-  snapshot: TelemetrySnapshot | null
+  snapshot: TelemetrySnapshot | null,
+  still?: StillMoment
 ) {
   const { x, y, width, height, rotation, opacity } = layer.transform;
   const clampedOpacity = Math.max(0, Math.min(1, opacity));
@@ -968,11 +1006,12 @@ function drawLayerContent(
   if (layer.type === "text") {
     drawTextLayer(ctx, layer, snapshot);
   } else if (layer.type === "media") {
-    drawMediaLayer(ctx, theme.id, layer, layerTime(layer.id, now));
+    drawMediaLayer(ctx, theme.id, layer, still?.time ?? layerTime(layer.id, now), still);
   } else if (layer.type === "metrics") {
-    drawMetricsLayer(ctx, layer, snapshot);
+    drawMetricsLayer(ctx, layer, snapshot, still?.history);
   } else if (layer.type === "animation") {
-    drawAnimationLayer(ctx, `${theme.id}/${layer.id}`, layer, layerTime(layer.id, now), audioLevel());
+    if (still) drawAnimationLayer(ctx, still.key + layer.id, layer, still.time, still.level);
+    else drawAnimationLayer(ctx, `${theme.id}/${layer.id}`, layer, layerTime(layer.id, now), audioLevel());
   } else if (layer.type === "capture") {
     drawCaptureLayer(ctx, layer);
   }
@@ -1011,7 +1050,8 @@ function paintMaskShape(
   layer: ThemeLayer,
   config: MaskConfig,
   themeId: string,
-  timestamp: number
+  timestamp: number,
+  still?: StillMoment
 ) {
   const { x, y, width, height, rotation } = layer.transform;
   ctx.save();
@@ -1025,8 +1065,6 @@ function paintMaskShape(
   if (blur > 0.5) ctx.filter = `blur(${blur.toFixed(2)}px)`;
   ctx.fillStyle = "#ffffff";
 
-  const speed = typeof layer.content.speed === "number" ? layer.content.speed : 1;
-  const loop = layer.content.loop !== false;
   // A GIF or a video used as a mask is a different picture every frame, so its
   // brightness conversion cannot be worked out once and kept.
   const moving = isPlayable(config.assetPath, config.assetKind);
@@ -1035,7 +1073,7 @@ function paintMaskShape(
       // The layer's own clock, so an animated mask moves. This asked for time
       // zero, which meant a GIF or a video used as a mask stood on its first
       // frame for ever.
-      ? peekMediaDrawable(themeId, config.assetPath, config.assetKind, layer.id, timestamp, speed, loop)
+      ? mediaDrawable(themeId, config.assetPath, config.assetKind, layer, timestamp, still)
       : null;
     if (drawable) {
       const size = drawableSize(drawable);
@@ -1099,7 +1137,8 @@ function applyMask(
   index: number,
   layer: ThemeLayer,
   themeId: string,
-  now: number
+  now: number,
+  still?: StillMoment
 ) {
   const config = readMaskConfig(layer.content);
   // An unfinished mask does nothing at all, rather than blanking the theme.
@@ -1111,7 +1150,7 @@ function applyMask(
 
   const mask = namedSurface("mask");
   const maskCtx = mask.getContext("2d")!;
-  paintMaskShape(maskCtx, layer, config, themeId, layerTime(layer.id, now));
+  paintMaskShape(maskCtx, layer, config, themeId, still?.time ?? layerTime(layer.id, now), still);
 
   if (config.invert) {
     maskCtx.save();
@@ -1173,7 +1212,8 @@ export function drawThemeToCanvas(
   ctx: CanvasRenderingContext2D,
   theme: ThemeDocument,
   now = performance.now(),
-  snapshot: TelemetrySnapshot | null = getLatestTelemetry()
+  snapshot: TelemetrySnapshot | null = getLatestTelemetry(),
+  still?: StillMoment
 ) {
   // Clear and paint background (black as per hardware LCD contract)
   ctx.fillStyle = "#000000";
@@ -1197,7 +1237,7 @@ export function drawThemeToCanvas(
       context.clearRect(0, 0, canvas.width, canvas.height);
       context.drawImage(baked, 0, 0);
     } else {
-      drawLayerContent(context, theme, layer, now, snapshot);
+      drawLayerContent(context, theme, layer, now, snapshot, still);
       bakeLayer(layer, canvas, theme.id);
     }
     surfaces.push({ layer, canvas });
@@ -1205,7 +1245,7 @@ export function drawThemeToCanvas(
 
   // Pass two: masks and corrections reach into the surfaces their scope names.
   surfaces.forEach((entry, index) => {
-    if (entry.layer.type === "mask") applyMask(surfaces, index, entry.layer, theme.id, now);
+    if (entry.layer.type === "mask") applyMask(surfaces, index, entry.layer, theme.id, now, still);
     else if (entry.layer.type === "correction") applyCorrection(surfaces, index, entry.layer);
   });
 
@@ -1259,41 +1299,6 @@ export function renderThemeToRgba(
   return new Uint8Array(imageData.data.buffer);
 }
 
-/**
- * Generates a PNG data URL for displaying a lightweight thumbnail on theme cards.
- */
-export function renderThemeThumbnail(theme: ThemeDocument): string {
-  const { canvas, ctx } = getContext();
-  // A capture preview could expose the user's desktop in the theme gallery.
-  // Give capture themes a recognisable, private cover instead.
-  if (theme.layers.some((layer) => layer.visible && layer.type === "capture")) {
-    ctx.fillStyle = "#080c14";
-    ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-    ctx.strokeStyle = "#8496bb";
-    ctx.lineWidth = 3;
-    ctx.strokeRect(65, 73, 190, 145);
-    ctx.fillStyle = "#182335";
-    ctx.fillRect(78, 86, 164, 119);
-    ctx.fillStyle = "#52678f";
-    ctx.fillRect(90, 101, 68, 45);
-    ctx.fillStyle = "#364a6a";
-    ctx.fillRect(167, 101, 62, 45);
-    ctx.fillStyle = "#425779";
-    ctx.fillRect(90, 155, 139, 36);
-    ctx.beginPath();
-    ctx.moveTo(160, 218);
-    ctx.lineTo(160, 242);
-    ctx.moveTo(120, 242);
-    ctx.lineTo(200, 242);
-    ctx.stroke();
-    return canvas.toDataURL("image/png");
-  }
-  // A deterministic moment after animation startup gives moving themes a
-  // useful still frame without making gallery cards continuously animate.
-  drawThemeToCanvas(ctx, theme, 2800);
-  return canvas.toDataURL("image/png");
-}
-
 const preloaded = new WeakMap<ThemeDocument, Promise<void>>();
 
 /**
@@ -1315,8 +1320,10 @@ export function preloadThemeMediaOnce(theme: ThemeDocument): Promise<void> {
  *
  * It also lifts the stored pictures of layers that cannot change, which is what
  * keeps the first frame after a restart as cheap as the rest.
+ *
+ * Without `videos` no player is started: a still picture has its own way to them.
  */
-export async function preloadThemeMedia(theme: ThemeDocument): Promise<void> {
+export async function preloadThemeMedia(theme: ThemeDocument, { videos = true } = {}): Promise<void> {
   // A font the user added must be registered before any text is drawn in it.
   await userFontsReady();
   const loading: Promise<void>[] = [];
@@ -1324,14 +1331,14 @@ export async function preloadThemeMedia(theme: ThemeDocument): Promise<void> {
     if (!layer.visible) continue;
     if (layer.type === "mask") {
       const mask = readMaskConfig(layer.content);
-      if (mask.source === "file" && mask.assetPath) loading.push(preloadMedia(theme.id, mask.assetPath, mask.assetKind, layer.id));
+      if (mask.source === "file" && mask.assetPath && (videos || !isVideo(mask.assetPath, mask.assetKind))) loading.push(preloadMedia(theme.id, mask.assetPath, mask.assetKind, layer.id));
       continue;
     }
     if (layer.type !== "media") continue;
     const assetPath = typeof layer.content.assetPath === "string" ? layer.content.assetPath : "";
     if (!assetPath) continue;
     const kind = typeof layer.content.kind === "string" ? layer.content.kind : "image";
-    loading.push(preloadMedia(theme.id, assetPath, kind, layer.id));
+    if (videos || !isVideo(assetPath, kind)) loading.push(preloadMedia(theme.id, assetPath, kind, layer.id));
   }
   await Promise.all([...loading, primeBakedLayers(theme.id, theme.layers)]);
 }

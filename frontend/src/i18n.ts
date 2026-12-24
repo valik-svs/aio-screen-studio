@@ -712,6 +712,10 @@ const RU: Record<string, string> = {
   "What it cuts": "Что вырезать",
   "Act on this layer alone": "Действовать только на этот слой",
   "This format is not supported.": "Этот формат не поддерживается.",
+  View: "Вид",
+  Grid: "Сетка",
+  "Small grid": "Мелкая сетка",
+  List: "Список",
   "Nothing chosen yet": "Ничего не выбрано",
 };
 
