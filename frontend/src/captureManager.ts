@@ -55,7 +55,9 @@ export async function pullCaptureFrame(layer: ThemeLayer, now: number): Promise<
   if (config.source === "window" && !config.windowId) return false;
 
   const interval = 1000 / Math.max(1, Math.min(30, config.fps));
-  if (now - (lastPull.get(layer.id) ?? -Infinity) < interval) return false;
+  // Callers tick thirty times a second: without the slack a pull due a
+  // millisecond after a tick would wait for the next one, and 15 a second be 10.
+  if (now - (lastPull.get(layer.id) ?? -Infinity) < interval - 5) return false;
   if (pending.has(layer.id)) return false;
 
   pending.add(layer.id);

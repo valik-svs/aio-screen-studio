@@ -45,14 +45,20 @@ function useStoredTheme(id: string, stamp: string | undefined): ThemeDocument | 
  * video at once is a heavy way to show a list, and a capture would put the
  * desktop on it. Those keep the still thumbnail.
  */
-export function ThemeCardFace({ id, name, thumbnail }: { id: string; name: string; thumbnail: string | undefined }) {
+export function ThemeCardFace({ id, name, thumbnail, moving }: {
+  id: string;
+  name: string;
+  thumbnail: string | undefined;
+  /** False while the window is hidden: nobody sees the card, the thumbnail will do. */
+  moving: boolean;
+}) {
   const theme = useStoredTheme(id, thumbnail);
   const needsWindow = theme !== null && layersNeedingWindow(theme).length > 0;
   return (
     <>
       <div className="theme-preview" aria-hidden="true">
         {thumbnail ? <img src={thumbnail} alt="" className="theme-card-thumb" /> : <span />}
-        {theme && !staysStill(theme) && <LivePicture theme={theme} />}
+        {moving && theme && !staysStill(theme) && <LivePicture theme={theme} />}
       </div>
       <h2>{name}</h2>
       {/* A space holds the line, so cards do not grow when their themes load. */}

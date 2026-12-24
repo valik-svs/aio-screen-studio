@@ -16,11 +16,15 @@ import { useTelemetry } from "./telemetry";
 import { hasMetricVariables } from "./textVariables";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ThemeDocument } from "./themeDocument";
+import { useAudioLevel } from "./audioLevel";
+import { pullCaptureFrame } from "./captureManager";
+import { readAnimationConfig, type ThemeDocument } from "./themeDocument";
+import { useWindowShown } from "./windowShown";
 import { loadThemeFile } from "./themeFiles";
 
 export function App() {
   const status = useDeviceStatus();
+  const windowShown = useWindowShown();
   const {
     settings: appSettings,
     update: updateSettings,
@@ -96,6 +100,11 @@ export function App() {
             (layer.type === "text" && hasMetricVariables(String(layer.content.text ?? ""))))
       )
   );
+  useAudioLevel(
+    (appliedDocument?.layers ?? []).some(
+      (layer) => layer.visible && layer.type === "animation" && readAnimationConfig(layer.content).audioSource === "system"
+    )
+  );
 
   useEffect(() => {
     const id = themeStore.appliedThemeId;
@@ -126,8 +135,13 @@ export function App() {
       if (cancelled) return;
       setAppliedDocument(applied);
       startLiveClock(LIVE_FPS);
+      // Only the editor pulled these, so an applied capture stood still, or
+      // black after a restart, as soon as the editor was closed.
+      const captures = applied.layers.filter((layer) => layer.visible && layer.type === "capture");
       unsubscribe = subscribeLiveClock((timestamp) => {
-        if (cancelled || sending) return;
+        if (cancelled) return;
+        for (const layer of captures) void pullCaptureFrame(layer, timestamp);
+        if (sending) return;
         sending = true;
         void themeStore
           .sendAppliedFrame(applied, appSettings.displayRotation, timestamp)
@@ -335,7 +349,7 @@ export function App() {
                           })
                         }
                       >
-                        <ThemeCardFace id={theme.id} name={theme.name} thumbnail={themeStore.thumbnails[theme.id]} />
+                        <ThemeCardFace id={theme.id} name={theme.name} thumbnail={themeStore.thumbnails[theme.id]} moving={windowShown} />
                       </button>
                       <div className="theme-card-actions">
                         {isApplied ? (

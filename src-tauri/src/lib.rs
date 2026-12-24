@@ -111,6 +111,7 @@ pub fn run() {
             commands::read_font,
             commands::remove_font,
             commands::set_unsaved_work,
+            commands::main_window_shown,
             commands::close_main_window,
             commands::quit_app,
             commands::clear_screen,
@@ -181,6 +182,7 @@ pub fn run() {
             if settings::load(app.handle()).start_minimised && !show_for_test {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
+                    let _ = window.emit("main-window-closed", ());
                 }
             }
 

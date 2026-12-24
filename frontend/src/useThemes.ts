@@ -70,6 +70,15 @@ function starterLayers(starter: ThemeStarter): ThemeDocument["layers"] {
   }
 }
 
+/** Compares two RGBA frames a pixel at a time. */
+function samePixels(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  const x = new Uint32Array(a.buffer, a.byteOffset, a.length / 4);
+  const y = new Uint32Array(b.buffer, b.byteOffset, b.length / 4);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+
 export function useThemes() {
   const [themes, setThemes] = useState<ThemeSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -93,6 +102,7 @@ export function useThemes() {
   // The daemon draws the applied theme by itself; the window then draws nothing.
   const [appliedInDaemon, setAppliedInDaemon] = useState(false);
   const [applyingTheme, setApplyingTheme] = useState(false);
+  const lastAppliedFrame = useRef<{ rgba: Uint8Array; at: number } | null>(null);
   const thumbnailRequest = useRef(0);
   const [thumbnails, setThumbnails] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
@@ -1020,6 +1030,10 @@ export function useThemes() {
    * Pushes one frame of the applied theme. Same rendering as the live preview,
    * a different destination: this one leaves the applied theme applied, so an
    * animation or a clock keeps moving with the editor closed.
+   *
+   * A picture that has not changed is not sent: the daemon holds the last one.
+   * Once a second it goes anyway, as in the daemon's own player, so a panel that
+   * was lost, or showed something else in between, gets it back.
    */
   async function sendAppliedFrame(
     theme: ThemeDocument,
@@ -1030,9 +1044,14 @@ export function useThemes() {
     try {
       await preloadThemeMedia(theme);
       const rgba = renderThemeToRgba(theme, timestamp, rotation);
+      const now = performance.now();
+      const last = lastAppliedFrame.current;
+      if (last && now - last.at < 1000 && samePixels(last.rgba, rgba)) return true;
+      lastAppliedFrame.current = { rgba, at: now };
       await invoke("applied_theme_frame_raw", rgba);
       return true;
     } catch {
+      lastAppliedFrame.current = null;
       return false;
     }
   }

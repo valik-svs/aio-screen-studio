@@ -92,6 +92,8 @@ pub fn show(app: &tauri::AppHandle) {
         };
         let _ = window.unminimize();
         let _ = window.show();
+        // The page stood down while nobody could see it.
+        let _ = window.emit("main-window-shown", ());
         let _ = window.set_focus();
     });
 }

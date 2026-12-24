@@ -37,6 +37,8 @@ const layer = (number, type, content, transform = box()) => ({
 const picture = (number, transform) => layer(number, "media", { assetPath: "assets/picture.png", kind: "image" }, transform);
 const video = (number, transform) => layer(number, "media", { assetPath: "assets/clip.webm", kind: "video", loop: true, speed: 1 }, transform);
 const text = (number, value, transform) => layer(number, "text", { text: value, fontSize: 40, color: "#ffffff", align: "center" }, transform);
+const animation = (number, transform) => layer(number, "animation", { preset: "plasma" }, transform);
+const capture = (number, fps, transform) => layer(number, "capture", { source: "monitor", x: 0, y: 0, width: 320, height: 320, fps }, transform);
 const theme = (number, layers) => ({
   id: `11111111-2222-4333-8444-55555555550${number}`,
   name: `Theme ${number}`,
@@ -49,7 +51,14 @@ const theme = (number, layers) => ({
 /* ---------- the stand-in for the app process, run inside the page ---------- */
 
 function standIn({ themes, assets, applied }) {
-  const load = (window.load = { calls: {}, writes: 0, made: [], revoked: [], seeks: 0, videos: [], jump: 0 });
+  const load = (window.load = { calls: {}, writes: 0, made: [], revoked: [], seeks: 0, videos: [], jump: 0, painted: 0, sentFrame: null });
+  // What the window draws where somebody could see it, unlike the canvas the
+  // panel's frames are made on, which is never part of the page.
+  const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+  CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+    if (this.canvas.isConnected) load.painted += 1;
+    return drawImage.apply(this, args);
+  };
   window.isTauri = true;
 
   const now = performance.now.bind(performance);
@@ -84,6 +93,16 @@ function standIn({ themes, assets, applied }) {
 
   const pictures = {};
   let callback = 0;
+  const callbacks = new Map();
+  const heard = {};
+  /** What the app process does when the window goes to the tray and comes back. */
+  load.shown = true;
+  load.show = (shown) => {
+    load.shown = shown;
+    const event = shown ? "main-window-shown" : "main-window-closed";
+    for (const handler of heard[event] ?? []) callbacks.get(handler)?.({ event, id: 0, payload: null });
+  };
+  let captured = 0;
   const answers = {
     info: () => ({ connected: true, port: "COM3" }),
     list_themes: () => themes.map(({ id, name, version }) => ({ id, name, version })),
@@ -104,11 +123,28 @@ function standIn({ themes, assets, applied }) {
     },
     list_fonts: () => [],
     list_installed_fonts: () => [],
-    "plugin:event|listen": () => 1,
+    main_window_shown: () => load.shown,
+    // A picture of one colour, another one every time.
+    capture_source_frame: () => {
+      const bytes = new Uint8Array(8 + 320 * 320 * 4).fill(255);
+      new DataView(bytes.buffer).setUint32(0, 320, true);
+      new DataView(bytes.buffer).setUint32(4, 320, true);
+      captured += 1;
+      for (let at = 8; at < bytes.length; at += 4) bytes[at] = captured % 200;
+      return bytes.buffer;
+    },
+    applied_theme_frame_raw: (rgba) => void (load.sentFrame = Array.from(rgba.slice(0, 4))),
+    "plugin:event|listen": ({ event, handler }) => {
+      (heard[event] ??= []).push(handler);
+      return handler;
+    },
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
-    transformCallback: () => ++callback,
+    transformCallback: (handler) => {
+      callbacks.set(++callback, handler);
+      return callback;
+    },
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
     invoke: async (command, args) => {
       load.calls[command] = (load.calls[command] ?? 0) + 1;
@@ -148,6 +184,14 @@ async function dragOnCanvas(page) {
 }
 
 const unsaved = (page) => page.locator(".dirty-chip").isVisible();
+
+const calls = (page, command) => page.evaluate((name) => window.load.calls[name] ?? 0, command);
+/** How often a second `count` goes up. */
+async function perSecond(count, seconds = 3) {
+  const before = await count();
+  await sleep(seconds * 1000);
+  return Math.round((((await count()) - before) / seconds) * 10) / 10;
+}
 
 const CHECKS = [
   {
@@ -218,7 +262,7 @@ const CHECKS = [
   },
   {
     name: "The computer slept for 10 minutes",
-    themes: () => [theme(1, [text(1, "{HH:MM}")])],
+    themes: () => [theme(1, [animation(1)])],
     applied: true,
     async run(page, expect) {
       await sleep(2000);
@@ -231,6 +275,49 @@ const CHECKS = [
       expect("frames a second before", await rate(), (n) => n >= 10 && n <= 35);
       await page.evaluate(() => void (window.load.jump += 600_000));
       expect("frames a second after", await rate(), (n) => n >= 10 && n <= 35);
+    },
+  },
+  {
+    // Closed to the tray, the window lives on to draw what the daemon cannot,
+    // and kept the whole gallery moving with nobody there to see it.
+    name: "The window closed to the tray draws only for the panel",
+    themes: () => [theme(1, [video(1)]), theme(2, [animation(1)]), theme(3, [animation(1)])],
+    applied: true,
+    async run(page, expect) {
+      await sleep(2000);
+      const painted = () => page.evaluate(() => window.load.painted);
+      const frames = () => calls(page, "applied_theme_frame_raw");
+      expect("gallery drawings a second while it is open", await perSecond(painted), (n) => n >= 10);
+      await page.evaluate(() => window.load.show(false));
+      await sleep(500);
+      expect("gallery drawings a second once closed", await perSecond(painted), (n) => n === 0);
+      expect("frames a second for the panel", await perSecond(frames), (n) => n >= 10 && n <= 35);
+      await page.evaluate(() => window.load.show(true));
+      await sleep(500);
+      expect("gallery drawings a second once it is back", await perSecond(painted), (n) => n >= 10);
+    },
+  },
+  {
+    name: "A screen capture on the panel, with the editor closed",
+    themes: () => [theme(1, [capture(1, 10)])],
+    applied: true,
+    async run(page, expect) {
+      await sleep(2000);
+      expect("captures a second, 10 asked for", await perSecond(() => calls(page, "capture_source_frame")), (n) => n >= 6 && n <= 12);
+      expect("frames a second for the panel", await perSecond(() => calls(page, "applied_theme_frame_raw")), (n) => n >= 5 && n <= 13);
+      const sent = () => page.evaluate(() => String(window.load.sentFrame));
+      const first = await sent();
+      await sleep(1000);
+      expect("the picture on the panel changes", first !== (await sent()), (yes) => yes);
+    },
+  },
+  {
+    name: "A still theme on the panel",
+    themes: () => [theme(1, [text(1, "Hello")])],
+    applied: true,
+    async run(page, expect) {
+      await sleep(2000);
+      expect("frames a second for the panel", await perSecond(() => calls(page, "applied_theme_frame_raw"), 4), (n) => n >= 0.5 && n <= 2);
     },
   },
   {
@@ -298,14 +385,16 @@ const server = await createServer({
   logLevel: "error",
 });
 let browser;
+const failures = [];
 let failed = 0;
 try {
   await server.listen();
   browser = await launch();
   const address = server.resolvedUrls.local[0];
   // One after another: they measure rates, and would slow each other down.
-  for (const check of CHECKS) if (!(await runCheck(browser, address, check))) failed += 1;
-  console.log(failed ? `${failed} of ${CHECKS.length} checks failed.` : `All ${CHECKS.length} checks passed.`);
+  for (const check of CHECKS) if (!(await runCheck(browser, address, check))) failures.push(check.name);
+  failed = failures.length;
+  console.log(failed ? `${failed} of ${CHECKS.length} checks failed: ${failures.join("; ")}.` : `All ${CHECKS.length} checks passed.`);
 } catch (error) {
   failed += 1;
   console.error(error.message);

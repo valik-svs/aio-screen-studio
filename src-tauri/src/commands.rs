@@ -26,6 +26,13 @@ pub fn set_unsaved_work(app: tauri::AppHandle, unsaved: bool) {
     app.state::<AppState>().unsaved_work.store(unsaved, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether the main window is on screen: a page loaded in a hidden one cannot
+/// tell by itself.
+#[tauri::command]
+pub fn main_window_shown(window: tauri::WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(true)
+}
+
 /// Closes the window to the tray after the user chose to drop unsaved edits.
 #[tauri::command]
 pub fn close_main_window(app: tauri::AppHandle) {
@@ -291,7 +298,9 @@ pub fn list_capture_windows() -> Vec<crate::capture::WindowInfo> {
 
 /// One captured frame. The pixels come back as a raw response body: a JSON
 /// array of a few hundred thousand numbers per frame would never keep up.
-#[tauri::command]
+///
+/// Off the main thread: a hidden window asks up to thirty times a second.
+#[tauri::command(async)]
 pub fn capture_source_frame(
     request: crate::capture::CaptureRequest,
 ) -> Result<tauri::ipc::Response, String> {
