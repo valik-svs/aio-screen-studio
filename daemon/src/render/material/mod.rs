@@ -72,7 +72,8 @@ impl State {
         let side = material.size() as u32;
         let mut picture = Pixmap::new(side, side).unwrap();
         picture.data_mut().fill(255);
-        Self { material, last: timestamp, due: 1.0, drawn: None, picture }
+        // Half a tick past the first: on the boundary itself, 30 frames a second would get 0 or 2 ticks by rounding.
+        Self { material, last: timestamp, due: 1.5, drawn: None, picture }
     }
 }
 

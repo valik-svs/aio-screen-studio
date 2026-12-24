@@ -662,6 +662,21 @@ mod tests {
         assert_eq!(&rgba[0..3], &[0, 0, 0]);
     }
 
+    /// At 30 frames a second a material moves once in every frame.
+    #[test]
+    fn materials_move_every_frame() {
+        let history = History::new();
+        let inputs = Inputs { telemetry: None, history: &history, audio: AudioInput::default() };
+        let t = theme(vec![layer("a", "animation", 0.0, 0.0, 320.0, 320.0, json!({ "preset": "shaft" }))]);
+        let mut r = Renderer::new(t, &std::env::temp_dir(), 0);
+        let mut last = Vec::new();
+        for f in 0..60 {
+            let frame = r.render(1000.0 + f as f64 * 1000.0 / 30.0, &inputs);
+            assert!(frame != last.as_slice(), "frame {f} repeats");
+            last = frame.to_vec();
+        }
+    }
+
     #[test]
     fn text_tokens_resolve() {
         let snap = telemetry();

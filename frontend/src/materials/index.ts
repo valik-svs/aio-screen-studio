@@ -277,7 +277,8 @@ function createState(preset: MaterialPreset, timestamp: number): MaterialState {
   const ctx = canvas.getContext("2d")!;
   const image = ctx.createImageData(material.size, material.size);
   for (let o = 3; o < image.data.length; o += 4) image.data[o] = 255;
-  return { preset, material, warm: material.warm, last: timestamp, due: 1, drawn: "", canvas, ctx, image };
+  // Half a tick past the first: on the boundary itself, 30 frames a second would get 0 or 2 ticks by rounding.
+  return { preset, material, warm: material.warm, last: timestamp, due: 1.5, drawn: "", canvas, ctx, image };
 }
 
 /**
