@@ -751,7 +751,6 @@ main:has(.editor) { padding: 0; }
 .panel-title { margin: 0; font-size: 14px; }
 .drawn-by { display: grid; grid-template-columns: 20px 1fr; gap: 10px; padding: 12px; border-radius: 8px; background: var(--raised); font-size: 13px; }
 .drawn-by svg { color: var(--connected); }
-.drawn-by[data-window] svg { color: var(--text-k); }
 .drawn-by p { margin-top: 4px; font-size: 12.5px; line-height: 1.5; }
 .theme-rows { display: grid; gap: 2px; }
 .theme-row { display: grid; grid-template-columns: 17px minmax(0,auto) 1fr; gap: 8px; align-items: center; min-height: 34px; padding: 0 8px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: 13px; }

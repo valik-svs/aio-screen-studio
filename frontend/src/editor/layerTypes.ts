@@ -1,6 +1,6 @@
 /**
  * What the editor knows about layer types: their icon and wording, what a mask
- * or a correction reaches, and which layers keep the app window busy.
+ * or a correction reaches, and which layers play a video.
  */
 
 import { CircleDashed, Gauge, Image as ImageIcon, Monitor, Sparkles, SunDim, Type, type LucideIcon } from "lucide-react";
@@ -103,16 +103,6 @@ export function scopeCandidates(theme: ThemeDocument, layer: ThemeLayer, side: "
   return (side === "below" ? theme.layers.slice(0, index) : theme.layers.slice(index + 1)).filter(
     (item) => item.type !== "mask" && item.type !== "correction",
   );
-}
-
-/**
- * Layers the background process can never draw, so the window has to stay loaded.
- * The same rule as `unsupported_reason` in daemon/src/render/theme.rs. A video
- * is not here: the background process plays it unless Windows cannot read the
- * file, which shows only when the theme is applied.
- */
-export function layersNeedingWindow(theme: ThemeDocument): ThemeLayer[] {
-  return theme.layers.filter((layer) => layer.visible && layer.type === "capture");
 }
 
 /**

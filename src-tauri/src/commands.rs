@@ -236,6 +236,35 @@ pub fn stop_daemon(state: State<AppState>) -> Result<(), String> {
     state.client.shutdown_daemon()
 }
 
+/// The window is about to send a video of a theme that the daemon cannot read.
+#[tauri::command(async)]
+pub fn begin_video_copy(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    theme_id: String,
+    layer_id: String,
+    width: u32,
+    height: u32,
+) -> Result<serde_json::Value, String> {
+    state.client.begin_video(&theme_store::theme_dir(&app, &theme_id)?, &layer_id, width, height)
+}
+
+#[tauri::command(async)]
+pub fn add_video_frame(state: State<AppState>, request: Request<'_>) -> Result<(), String> {
+    state.client.video_frame(raw_body(&request)?)
+}
+
+#[tauri::command(async)]
+pub fn finish_video_copy(state: State<AppState>, id: u32, duration: f64) -> Result<(), String> {
+    state.client.end_video(id, duration)
+}
+
+/// Lets the daemon try again to draw the applied theme by itself.
+#[tauri::command(async)]
+pub fn hand_to_daemon(app: tauri::AppHandle, theme_id: String) -> Result<(), String> {
+    crate::playback::hand_to_daemon(&app, &theme_id)
+}
+
 /// Recent diagnostic events, oldest first. Support material, not telemetry:
 /// nothing leaves the machine unless the person sends the file themselves.
 #[tauri::command]
@@ -304,8 +333,10 @@ pub fn list_capture_windows() -> Vec<crate::capture::WindowInfo> {
 pub fn capture_source_frame(
     request: crate::capture::CaptureRequest,
 ) -> Result<tauri::ipc::Response, String> {
-    let frame = crate::capture::capture(&request)?;
-    // Two little-endian u32 of size, then RGBA rows.
+    let Some(frame) = crate::capture::capture(&request)? else {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    };
+    // Two little-endian u32 of size, then RGBA rows. Empty: keep the last one.
     let mut payload = Vec::with_capacity(frame.rgba.len() + 8);
     payload.extend_from_slice(&frame.width.to_le_bytes());
     payload.extend_from_slice(&frame.height.to_le_bytes());

@@ -13,6 +13,8 @@ import { ThemeTransferNotice, useThemeTransfer } from "./ThemeTransfer";
 import { subscribeLiveClock } from "./liveClock";
 import { useTelemetry } from "./telemetry";
 import { createPacer, themeSensors } from "./themeNeeds";
+import { copyVideos } from "./videoCopies";
+import { videoLayers } from "./editor/layerTypes";
 import { pausePaintTurns } from "./paintTurns";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -21,6 +23,9 @@ import { pullCaptureFrame } from "./captureManager";
 import { readAnimationConfig, type ThemeDocument } from "./themeDocument";
 import { useWindowShown } from "./windowShown";
 import { loadThemeFile } from "./themeFiles";
+
+/** Themes tried on one after another are not worth copying. */
+const COPY_AFTER_MS = 3000;
 
 export function App() {
   const status = useDeviceStatus();
@@ -110,6 +115,7 @@ export function App() {
     let cancelled = false;
     let sending = false;
     let unsubscribe: (() => void) | null = null;
+    const copying = new AbortController();
 
     void (async () => {
       // The open theme is the fresher copy of the same document while it is
@@ -142,10 +148,22 @@ export function App() {
             sending = false;
           });
       });
+      if (videoLayers(applied).length === 0) return;
+      // The daemon turned this theme down over a video. Once it has copies it can
+      // play them, and this window has nothing left to do.
+      await new Promise((resolve) => setTimeout(resolve, COPY_AFTER_MS));
+      try {
+        copying.signal.throwIfAborted();
+        await copyVideos(applied, copying.signal);
+        await invoke("hand_to_daemon", { themeId: applied.id });
+      } catch {
+        // One with transparency, or one that does not play: this window goes on.
+      }
     })();
 
     return () => {
       cancelled = true;
+      copying.abort();
       unsubscribe?.();
     };
     // selectedTheme is a dependency on purpose: saving the open theme replaces

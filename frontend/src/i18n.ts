@@ -703,10 +703,8 @@ const RU: Record<string, string> = {
   "Drag any of them on the canvas and they move together. The arrow keys move them too.": "Тяните любой из них на холсте, сдвинутся все. Стрелки тоже двигают все сразу.",
   "Delete selected": "Удалить выбранные",
   "Theme as a whole": "Тема целиком",
-  "Drawn by the app window": "Рисует окно программы",
   "Drawn by the background process": "Рисует фоновый процесс",
-  "Screen capture needs it: closed to the tray, the window stays in memory. Without this layer it is unloaded.": "Захвату экрана нужно окно: свёрнутое в трей, оно остаётся в памяти. Без этого слоя оно выгружается.",
-  "If Windows has no decoder for a video, the app window draws the theme and stays in memory.": "Если в Windows нет декодера для видео, тему рисует окно программы, и оно остаётся в памяти.",
+  "If Windows has no decoder for a video, the app window draws the theme until it has made a copy the background process can play. One with transparency keeps the window in memory.": "Если в Windows нет декодера для видео, тему рисует окно программы, пока не подготовит копию, которую играет фоновый процесс. Видео с прозрачностью оставляет окно в памяти.",
   "The window can be closed: it is unloaded from memory and the screen keeps going.": "Окно можно закрыть: оно выгрузится из памяти, а экран продолжит работать.",
   "Needs finishing": "Не закончено",
   "Insert the time, date or a sensor": "Вставить время, дату или датчик",
@@ -715,8 +713,6 @@ const RU: Record<string, string> = {
   "Act on this layer alone": "Действовать только на этот слой",
   "This format is not supported.": "Этот формат не поддерживается.",
   "Nothing chosen yet": "Ничего не выбрано",
-  "background": "фоновый процесс",
-  "needs the window": "нужно окно",
 };
 
 export type Language = "ru" | "en";

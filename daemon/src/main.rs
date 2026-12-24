@@ -11,6 +11,7 @@ mod ipc;
 mod protocol;
 mod render;
 mod audio;
+mod capture;
 mod player;
 mod telemetry;
 
@@ -20,7 +21,21 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Without this Windows gives the daemon a desktop scaled down to 96 DPI, and a
+/// capture layer would show another part of the screen than the one chosen.
+#[cfg(windows)]
+fn see_real_pixels() {
+    use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+    // SAFETY: called before anything else asks Windows about the screen.
+    if let Err(e) = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } {
+        eprintln!("[daemon] DPI awareness: {e}");
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    see_real_pixels();
+
     let state = Arc::new(ipc::DaemonState::default());
     let addr = format!("127.0.0.1:{}", ipc::DEFAULT_PORT);
 

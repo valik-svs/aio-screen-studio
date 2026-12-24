@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::ipc::DaemonState;
-use crate::render::{theme, AudioInput, History, Inputs, Renderer};
+use crate::render::{AudioInput, History, Inputs, Renderer};
 
 /// How long the first frames of a theme's videos may take. The app gives up on
 /// an answer after three seconds, and would then draw over the daemon.
@@ -30,10 +30,8 @@ impl Player {
     pub fn start(state: Arc<DaemonState>, dir: PathBuf, rotation: u16, language: crate::render::Language, fps: u32) -> Result<Player, String> {
         let mut renderer = Renderer::load(&dir, rotation)?;
         renderer.set_language(language);
-        if let Some(reason) = theme::unsupported_reason(renderer.theme()) {
-            return Err(format!("unsupported: {reason}"));
-        }
         renderer.prepare_videos(Instant::now() + VIDEO_WAIT).map_err(|e| format!("unsupported: {e}"))?;
+        renderer.start_captures();
         let theme_id = renderer.theme().id.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();

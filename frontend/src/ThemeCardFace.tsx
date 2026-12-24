@@ -5,13 +5,13 @@ import { loadThemeFile } from "./themeFiles";
 import { useTelemetry } from "./telemetry";
 import { createPacer, themeSensors } from "./themeNeeds";
 import { usePaintTurn } from "./paintTurns";
-import { layersNeedingWindow, videoLayers } from "./editor/layerTypes";
+import { videoLayers } from "./editor/layerTypes";
 import { t } from "./i18n";
 import type { ThemeDocument } from "./themeDocument";
 
 /** Too heavy or too private to play on a card: see `ThemeCardFace`. */
 function staysStill(theme: ThemeDocument): boolean {
-  return layersNeedingWindow(theme).length > 0 || videoLayers(theme).length > 0;
+  return videoLayers(theme).length > 0 || theme.layers.some((layer) => layer.visible && layer.type === "capture");
 }
 
 /** Loads what a card shows of its theme, again whenever the theme is saved. */
@@ -37,8 +37,7 @@ function useStoredTheme(id: string, stamp: string | undefined): ThemeDocument | 
 }
 
 /**
- * The face of a gallery card: the picture, the name, and what the theme asks of
- * the computer.
+ * The face of a gallery card: the picture, the name and how many layers it has.
  *
  * The picture moves unless the theme has video or screen capture: starting every
  * video at once is a heavy way to show a list, and a capture would put the
@@ -52,7 +51,6 @@ export function ThemeCardFace({ id, name, thumbnail, moving }: {
   moving: boolean;
 }) {
   const theme = useStoredTheme(id, thumbnail);
-  const needsWindow = theme !== null && layersNeedingWindow(theme).length > 0;
   return (
     <>
       <div className="theme-preview" aria-hidden="true">
@@ -61,7 +59,7 @@ export function ThemeCardFace({ id, name, thumbnail, moving }: {
       </div>
       <h2>{name}</h2>
       {/* A space holds the line, so cards do not grow when their themes load. */}
-      <p>{theme ? `${t("layers")}: ${theme.layers.length} · ${t(needsWindow ? "needs the window" : "background")}` : "\u00a0"}</p>
+      <p>{theme ? `${t("layers")}: ${theme.layers.length}` : "\u00a0"}</p>
     </>
   );
 }

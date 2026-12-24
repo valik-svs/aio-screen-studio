@@ -52,7 +52,7 @@ const theme = (number, layers) => ({
 /* ---------- the stand-in for the app process, run inside the page ---------- */
 
 function standIn({ themes, assets, applied }) {
-  const load = (window.load = { calls: {}, writes: 0, made: [], revoked: [], seeks: 0, videos: [], jump: 0, painted: 0, sentFrame: null });
+  const load = (window.load = { calls: {}, writes: 0, made: [], revoked: [], seeks: 0, videos: [], jump: 0, painted: 0, sentFrame: null, daemon: false, copies: false, copied: [], finished: null });
   // What the window draws where somebody could see it, unlike the canvas the
   // panel's frames are made on, which is never part of the page.
   const drawImage = CanvasRenderingContext2D.prototype.drawImage;
@@ -119,7 +119,19 @@ function standIn({ themes, assets, applied }) {
     },
     delete_theme: ({ id }) => void themes.splice(themes.findIndex((item) => item.id === id), 1),
     applied_theme_id: () => applied,
-    playback_status: () => ({ themeId: applied, daemon: false, paused: false }),
+    playback_status: () => ({ themeId: applied, daemon: load.daemon, paused: false }),
+    begin_video_copy: () => (load.copies ? { id: load.calls.begin_video_copy, width: 64, height: 48 } : null),
+    add_video_frame: async (packet) => {
+      // Slower than the pictures come at first: it has to be played again.
+      if (load.copied.length < 12) await new Promise((done) => setTimeout(done, 100));
+      const head = new DataView(packet.buffer, packet.byteOffset, 12);
+      load.copied.push({ id: head.getUint32(0, true), time: head.getFloat64(4, true), bytes: packet.length - 12, look: String(packet.slice(12, 5000)) });
+    },
+    finish_video_copy: ({ id, duration }) => void (load.finished = { id, duration }),
+    hand_to_daemon: () => {
+      load.daemon = load.finished !== null;
+      load.apply(applied);
+    },
     get_settings: () => ({ language: "en" }),
     get_telemetry: ({ gpu }) => {
       if (gpu) load.calls.gpu = (load.calls.gpu ?? 0) + 1;
@@ -344,6 +356,27 @@ const CHECKS = [
       await page.evaluate(() => window.load.show(true));
       await sleep(500);
       expect("gallery drawings a second once it is back", await perSecond(painted), (n) => n >= 10);
+    },
+  },
+  {
+    // A video the daemon could not read kept the hidden window at work for good.
+    name: "A video only the window can read is copied for the daemon",
+    themes: () => [theme(1, [video(1)])],
+    applied: true,
+    async run(page, expect) {
+      await page.evaluate(() => void (window.load.copies = true));
+      const frames = () => calls(page, "applied_theme_frame_raw");
+      expect("frames a second for the panel meanwhile", await perSecond(frames, 2), (n) => n >= 10);
+      await page.waitForFunction(() => window.load.daemon, null, { timeout: 20_000 });
+      const { copied: all, finished } = await page.evaluate(() => window.load);
+      expect("times it was begun", await calls(page, "begin_video_copy"), (n) => n >= 2);
+      const copied = all.filter((item) => item.id === finished.id);
+      expect("pictures of the right size", copied.every((item) => item.bytes === 64 * 48 * 4), (yes) => yes);
+      expect("each later than the last", copied.every((item, index) => index === 0 || item.time > copied[index - 1].time), (yes) => yes);
+      expect("pictures a second of video", Math.round((copied.length / finished.duration) * 1000), (n) => n >= 8 && n <= 31);
+      expect("different ones among them", new Set(copied.map((item) => item.look)).size, (n) => n > copied.length / 2);
+      await sleep(500);
+      expect("frames a second for the panel after", await perSecond(frames, 2), (n) => n === 0);
     },
   },
   {

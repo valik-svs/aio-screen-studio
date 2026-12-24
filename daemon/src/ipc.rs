@@ -13,6 +13,7 @@ use serde_json::json;
 use crate::audio::AudioCapture;
 use crate::device::{self, Device, SIZE};
 use crate::player::Player;
+use crate::render::{theme, video::{Recording, Target}};
 use crate::engine::StreamHandle;
 use crate::telemetry::{Telemetry, TelemetryConfig, TelemetrySnapshot};
 
@@ -30,6 +31,9 @@ const CMD_FORCE_KEYFRAME: u8 = 0x08;
 const CMD_SHUTDOWN: u8 = 0x09;
 const CMD_GET_TELEMETRY: u8 = 0x0a;
 const CMD_SET_TELEMETRY_CONFIG: u8 = 0x0b;
+const CMD_VIDEO_BEGIN: u8 = 0x0e;
+const CMD_VIDEO_FRAME: u8 = 0x0f;
+const CMD_VIDEO_END: u8 = 0x10;
 /// Draw a saved theme in the daemon: `{"dir": ..., "rotation": 0|90|180|270, "language": "ru"|"en"}`.
 const CMD_PLAY_THEME: u8 = 0x0c;
 /// Stop drawing; the panel holds the last picture until frames arrive again.
@@ -58,6 +62,8 @@ pub struct DaemonState {
     brightness: AtomicU8,
     telemetry: Mutex<Option<Telemetry>>,
     player: Mutex<Option<Player>>,
+    /// The copy of a video the window is sending, and its number.
+    recording: Mutex<Option<(u32, Recording)>>,
     pub audio: AudioCapture,
     pub shutdown: AtomicBool,
 }
@@ -74,6 +80,7 @@ impl Default for DaemonState {
             brightness: AtomicU8::new(255),
             telemetry: Mutex::new(None),
             player: Mutex::new(None),
+            recording: Mutex::new(None),
             audio: AudioCapture::default(),
             shutdown: AtomicBool::new(false),
         }
@@ -236,6 +243,9 @@ fn dispatch(state: &Arc<DaemonState>, mtype: u8, payload: &[u8]) -> Option<serde
             state.stop_player();
             Ok(json!(null))
         }
+        CMD_VIDEO_BEGIN => video_begin(state, payload),
+        CMD_VIDEO_FRAME => video_frame(state, payload),
+        CMD_VIDEO_END => video_end(state, payload),
         CMD_SHUTDOWN => {
             // Graceful: stop the encoder, release the device,
             // acknowledge, then signal the main loop to exit.
@@ -269,6 +279,55 @@ fn dispatch(state: &Arc<DaemonState>, mtype: u8, payload: &[u8]) -> Option<serde
         Ok(data) => json!({ "ok": true, "error": null, "data": data }),
         Err(e) => json!({ "ok": false, "error": e, "data": null }),
     })
+}
+
+/// The window has decoded a video of a theme that the daemon cannot read, and is
+/// about to send it. Answers with what it has to send, or null when there is no
+/// need. Beginning another one drops one that was not finished.
+fn video_begin(state: &DaemonState, payload: &[u8]) -> Result<serde_json::Value, String> {
+    let asked: serde_json::Value = serde_json::from_slice(payload).map_err(|e| e.to_string())?;
+    let dir = std::path::Path::new(asked["dir"].as_str().ok_or("missing dir")?);
+    let side = |name: &str| asked[name].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    let text = std::fs::read_to_string(dir.join(crate::render::THEME_FILE)).map_err(|e| format!("cannot read the theme: {e}"))?;
+    let document: theme::ThemeDocument = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let layer = document.layers.iter().find(|l| Some(l.id.as_str()) == asked["layer"].as_str()).ok_or("no such layer")?;
+    let asset = theme::video_asset(layer).ok_or("the layer plays no video")?;
+    if asset.contains("..") || std::path::Path::new(&asset).is_absolute() {
+        return Err("bad asset path".into());
+    }
+    let target = Target::of(layer).ok_or("the layer has no size")?;
+    let cache = dir.parent().and_then(|themes| themes.parent()).ok_or("bad dir")?.join("video-cache");
+    let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+
+    let mut held = state.recording.lock().unwrap();
+    let id = held.as_ref().map_or(0, |(id, _)| id.wrapping_add(1));
+    *held = None;
+    let Some(recording) = Recording::begin(&dir.join(asset), &cache, &target, (side("width"), side("height")), deadline)? else {
+        return Ok(json!(null));
+    };
+    let (width, height) = recording.size();
+    *held = Some((id, recording));
+    Ok(json!({ "id": id, "width": width, "height": height }))
+}
+
+/// `id: u32 LE`, `pts in ms: f64 LE`, then RGBA.
+fn video_frame(state: &DaemonState, payload: &[u8]) -> Result<serde_json::Value, String> {
+    let (Some(id), Some(pts)) = (payload.first_chunk::<4>(), payload.get(4..12)) else { return Err("short video frame".into()) };
+    let pts = f64::from_le_bytes(pts.try_into().unwrap());
+    let mut held = state.recording.lock().unwrap();
+    match held.as_mut() {
+        Some((current, recording)) if *current == u32::from_le_bytes(*id) => recording.add(pts, &payload[12..]).map(|_| json!(null)),
+        _ => Err("another video is being prepared".into()),
+    }
+}
+
+fn video_end(state: &DaemonState, payload: &[u8]) -> Result<serde_json::Value, String> {
+    let asked: serde_json::Value = serde_json::from_slice(payload).map_err(|e| e.to_string())?;
+    let mut held = state.recording.lock().unwrap();
+    match held.take_if(|(id, _)| Some(*id as u64) == asked["id"].as_u64()) {
+        Some((_, recording)) => recording.finish(asked["duration"].as_f64().unwrap_or(f64::NAN)).map(|_| json!(null)),
+        None => Err("another video is being prepared".into()),
+    }
 }
 
 fn parse_start(payload: &[u8]) -> (u32, u32) {
@@ -455,6 +514,41 @@ mod tests {
     use crate::device::Device;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    /// A theme with a video that nothing here can read: turned down at first, and
+    /// played once the window has sent the pictures.
+    #[test]
+    fn a_video_sent_by_the_window_is_played() {
+        let data = std::env::temp_dir().join(format!("aio-sent-{}", std::process::id()));
+        let dir = data.join("themes").join("t");
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("assets/a.webm"), b"stand-in").unwrap();
+        let document = json!({ "id": "t", "layers": [{ "id": "v", "type": "media", "content": { "assetPath": "assets/a.webm", "kind": "video" },
+            "transform": { "x": 0, "y": 0, "width": 64, "height": 64, "fit": "cover" } }] });
+        std::fs::write(dir.join("theme.json"), document.to_string()).unwrap();
+
+        let state = Arc::new(DaemonState::default());
+        *state.device.lock().unwrap() = Some(Device::offline("COM-TEST"));
+        let ask = |command: u8, payload: &[u8]| dispatch(&state, command, payload).unwrap();
+        let play = json!({ "dir": dir }).to_string();
+        assert_eq!(ask(CMD_PLAY_THEME, play.as_bytes())["ok"], false);
+
+        let begin = json!({ "dir": dir, "layer": "v", "width": 640, "height": 480 }).to_string();
+        let wanted = ask(CMD_VIDEO_BEGIN, begin.as_bytes())["data"].clone();
+        let (w, h) = (wanted["width"].as_u64().unwrap() as usize, wanted["height"].as_u64().unwrap() as usize);
+        assert_eq!((w, h), (86, 64));
+        let id = wanted["id"].as_u64().unwrap() as u32;
+        let frame = |id: u32, ms: f64| [&id.to_le_bytes()[..], &ms.to_le_bytes(), &[80, 90, 100, 255].repeat(w * h)].concat();
+        assert_eq!(ask(CMD_VIDEO_FRAME, &frame(id + 1, 0.0))["ok"], false, "a frame of another copy");
+        assert_eq!(ask(CMD_VIDEO_FRAME, &frame(id, 0.0))["ok"], true);
+        assert_eq!(ask(CMD_VIDEO_FRAME, &frame(id, 33.0))["ok"], true);
+        assert_eq!(ask(CMD_VIDEO_END, json!({ "id": id, "duration": 66.0 }).to_string().as_bytes())["ok"], true);
+
+        assert_eq!(ask(CMD_VIDEO_BEGIN, begin.as_bytes()), json!({ "ok": true, "error": null, "data": null }));
+        assert_eq!(ask(CMD_PLAY_THEME, play.as_bytes())["ok"], true);
+        disconnect(&state);
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     /// `connect` on an already-open device used to read the device mutex and
     /// then, still holding the guard, call `snapshot`, which takes the same

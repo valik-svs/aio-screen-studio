@@ -71,6 +71,9 @@ export async function pullCaptureFrame(layer: ThemeLayer, now: number): Promise<
         y: config.y,
         width: config.width,
         height: config.height,
+        shown_width: layer.transform.width,
+        shown_height: layer.transform.height,
+        fit: layer.transform.fit,
       },
     });
 

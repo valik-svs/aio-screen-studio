@@ -6,13 +6,14 @@
 
 mod animation;
 mod canvas;
+mod feed;
 mod layers;
 mod material;
 pub use layers::Language;
 mod media;
 mod text;
 pub mod theme;
-mod video;
+pub mod video;
 #[cfg(windows)]
 mod video_mf;
 
@@ -97,6 +98,8 @@ pub struct Renderer {
     language: layers::Language,
     fonts: Fonts,
     media: MediaCache,
+    /// Capture layers by id.
+    feeds: HashMap<String, feed::Feed>,
     anims: HashMap<String, animation::AnimState>,
     pool: Vec<Pixmap>,
     /// Which pooled surfaces were drawn on, so blank ones skip compositing.
@@ -127,6 +130,7 @@ impl Renderer {
             // Themes live in <data>/themes/<id>; the user's fonts in <data>/fonts.
             fonts: Fonts::with_user_fonts(dir.parent().and_then(|themes| themes.parent()).map(|data| data.join("fonts")).as_deref()),
             media,
+            feeds: HashMap::new(),
             anims: HashMap::new(),
             pool: Vec::new(),
             touched: Vec::new(),
@@ -163,11 +167,7 @@ impl Renderer {
     pub fn prepare_videos(&mut self, deadline: Instant) -> Result<(), String> {
         for layer in self.theme.layers.iter().filter(|l| l.visible) {
             let Some(asset) = theme::video_asset(layer) else { continue };
-            let t = &layer.transform;
-            if t.width <= 0.0 || t.height <= 0.0 {
-                continue;
-            }
-            let target = video::Target { width: t.width, height: t.height, fit: t.fit.clone() };
+            let Some(target) = video::Target::of(layer) else { continue };
             // A video has no alpha of its own, so as a mask only brightness can cut.
             let alpha = layer.kind == "media" || layer.content.text("channel", "luminance") == "alpha";
             let channel = if alpha { Channel::Colour } else { Channel::Luminance };
@@ -176,6 +176,15 @@ impl Renderer {
                 .map_err(|e| format!("video {asset}: {e}"))?;
         }
         Ok(())
+    }
+
+    /// Starts taking pictures for the capture layers.
+    pub fn start_captures(&mut self) {
+        for layer in self.theme.layers.iter().filter(|l| l.visible && l.kind == "capture") {
+            if let Some(feed) = feed::Feed::of(layer) {
+                self.feeds.insert(layer.id.clone(), feed);
+            }
+        }
     }
 
     pub fn uses_audio(&self) -> bool {
@@ -345,6 +354,7 @@ impl Renderer {
                 };
                 Some(format!("{own}|{frame}|{:?}", layers::glitch_tick(c, ms)))
             }
+            "capture" => Some(format!("{own}|{}", self.feeds.get(&layer.id).map_or(0, |feed| feed.look().0))),
             "mask" => Some(format!("{own}|{}", self.mask_frame(layer, ms))),
             "correction" => Some(own),
             _ => None,
@@ -372,6 +382,12 @@ impl Renderer {
             match layer.kind.as_str() {
                 "text" => layers::draw_text(&mut s, &mut self.fonts, layer, inputs, self.language),
                 "media" => layers::draw_media(&mut s, &mut self.media, layer, ms),
+                "capture" => {
+                    if let Some(picture) = self.feeds.get(&layer.id).and_then(|feed| feed.look().1) {
+                        let (tx, ty, tw, th) = fit_rect(picture.width() as f32, picture.height() as f32, t.width, t.height, &t.fit);
+                        s.draw_scaled(&picture, tx, ty, tw, th, 1.0, true);
+                    }
+                }
                 "metrics" => layers::draw_metrics(&mut s, &mut self.fonts, layer, inputs),
                 "animation" => {
                     let state = self.anims.entry(layer.id.clone()).or_default();
@@ -778,6 +794,28 @@ mod tests {
         let mut r = Renderer::new(theme(moving), &std::env::temp_dir(), 0);
         drawn(&mut r, 0.0, &snap, &history);
         assert!(drawn(&mut r, 33.0, &snap, &history).0, "an animation has to go on");
+    }
+
+    #[test]
+    fn a_capture_is_drawn_when_the_screen_changes() {
+        let t = theme(vec![layer("c", "capture", 0.0, 0.0, 160.0, 320.0, json!({ "source": "monitor" }))]);
+        let mut r = Renderer::new(t, &std::env::temp_dir(), 0);
+        r.feeds.insert("c".into(), feed::Feed::fake(|taken| if taken < 20 { 50 } else { 90 }));
+        let (history, snap) = (History::new(), telemetry());
+        let mut seen = vec![];
+        let began = Instant::now();
+        while seen.last() != Some(&90) && began.elapsed().as_secs() < 8 {
+            let (again, picture) = drawn(&mut r, 0.0, &snap, &history);
+            if again {
+                // Fitted by the shape of the source, a square in the middle.
+                assert_eq!(picture[(40 * 320 + 80) * 4], 0);
+                // A picture that comes between the two looks is drawn twice.
+                seen.push(picture[(160 * 320 + 80) * 4]);
+                seen.dedup();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(seen == [0, 50, 90] || seen == [50, 90], "{seen:?}");
     }
 
     #[test]

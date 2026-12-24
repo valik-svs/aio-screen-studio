@@ -109,8 +109,8 @@ fn state_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     app.path().app_data_dir().map(|path| path.join("applied-frame.json")).map_err(|e| e.to_string())
 }
 
-/// Has the daemon draw the applied theme. False when it cannot: a layer it
-/// does not draw yet, a daemon from before the player, or no panel. The caller
+/// Has the daemon draw the applied theme. False when it cannot: a video it
+/// cannot read, a daemon from before the player, or no panel. The caller
 /// then sends the stored picture, and the window's own loop keeps it moving.
 fn play_in_daemon(app: &tauri::AppHandle, state: &AppState, playback: &mut PlaybackState) -> bool {
     let Some(theme_id) = playback.applied.as_ref().map(|frame| frame.theme_id.clone()) else {
@@ -240,6 +240,21 @@ pub fn replay(app: &tauri::AppHandle, theme_id: Option<&str>) -> Result<(), Stri
         None => true,
     };
     if !output.daemon || output.previewing || output.paused || !same {
+        return Ok(());
+    }
+    play_in_daemon(app, &state, &mut output);
+    notify(app, &output);
+    Ok(())
+}
+
+/// The window has prepared what the daemon could not read in the applied theme.
+pub fn hand_to_daemon(app: &tauri::AppHandle, theme_id: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut output = state.playback.lock().map_err(|e| e.to_string())?;
+    let applied = output.applied.as_ref().is_some_and(|frame| frame.theme_id == theme_id);
+    // After a preview or a pause the daemon is asked anyway. One that this theme
+    // keeps ending is not asked again.
+    if !applied || output.daemon || output.previewing || output.paused || output.deaths.len() >= DEATHS {
         return Ok(());
     }
     play_in_daemon(app, &state, &mut output);

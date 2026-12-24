@@ -28,6 +28,9 @@ const CMD_GET_TELEMETRY: u8 = 0x0a;
 const CMD_SET_TELEMETRY_CONFIG: u8 = 0x0b;
 const CMD_PLAY_THEME: u8 = 0x0c;
 const CMD_STOP_THEME: u8 = 0x0d;
+const CMD_VIDEO_BEGIN: u8 = 0x0e;
+const CMD_VIDEO_FRAME: u8 = 0x0f;
+const CMD_VIDEO_END: u8 = 0x10;
 const RESP: u8 = 0x81;
 
 const DAEMON_ADDR: &str = "127.0.0.1:8848";
@@ -50,7 +53,7 @@ const STARTUP: Duration = Duration::from_secs(4);
 
 /// The stream contract this build of the app expects from the daemon.
 /// It must match the daemons own STREAM_CONTRACT string.
-const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v15-still-themes";
+const STREAM_CONTRACT: &str = "openh264-baseline-gop10-30fps-5m-v16-capture";
 
 pub struct DaemonClient {
     stream: Mutex<Option<TcpStream>>,
@@ -264,8 +267,8 @@ impl DaemonClient {
     }
 
     /// Has the daemon draw a saved theme on its own, with no frames from here.
-    /// Fails for a theme it cannot draw (a screen capture layer, or a video
-    /// this Windows has no decoder for), and then the app draws it instead.
+    /// Fails for a theme it cannot draw (a video this Windows has no
+    /// decoder for), and then the app draws it instead.
     pub fn play_theme(&self, dir: &std::path::Path, settings: &crate::settings::Settings) -> Result<(), PlayError> {
         // The contract check runs on INFO. Without it a daemon left over from a
         // build that has no player would only answer "unknown command".
@@ -287,6 +290,23 @@ impl DaemonClient {
     /// Stops the daemon's own drawing; the stream stays up for frames from here.
     pub fn stop_theme(&self) -> Result<(), String> {
         self.request(CMD_STOP_THEME, &[]).map(|_| ())
+    }
+
+    /// Offers the daemon the pictures of a video it cannot read. Answers with the
+    /// number and size of the copy to send, or null when it needs none.
+    pub fn begin_video(&self, dir: &std::path::Path, layer: &str, width: u32, height: u32) -> Result<serde_json::Value, String> {
+        let asked = serde_json::json!({ "dir": dir.to_string_lossy(), "layer": layer, "width": width, "height": height });
+        self.request(CMD_VIDEO_BEGIN, asked.to_string().as_bytes())
+    }
+
+    /// One picture, as the daemon's `video_frame` reads it.
+    pub fn video_frame(&self, packet: &[u8]) -> Result<(), String> {
+        self.request(CMD_VIDEO_FRAME, packet).map(|_| ())
+    }
+
+    pub fn end_video(&self, id: u32, duration_ms: f64) -> Result<(), String> {
+        let asked = serde_json::json!({ "id": id, "duration": duration_ms });
+        self.request(CMD_VIDEO_END, asked.to_string().as_bytes()).map(|_| ())
     }
 
     /// Fetch the daemon's aggregated telemetry snapshot (real CPU/GPU values,

@@ -101,18 +101,6 @@ pub fn noise(seed: f64) -> f64 {
     v - v.floor()
 }
 
-/// Layers whose output the daemon cannot draw at all. A theme with one of these
-/// is left to the app's own renderer. A video is not listed: whether this
-/// Windows can read it shows only on opening it (`Renderer::prepare_videos`).
-pub fn unsupported_reason(theme: &ThemeDocument) -> Option<String> {
-    for layer in theme.layers.iter().filter(|l| l.visible) {
-        if layer.kind == "capture" {
-            return Some("screen capture layer".into());
-        }
-    }
-    None
-}
-
 /// The video file a layer plays, as a picture or as a mask.
 pub fn video_asset(layer: &Layer) -> Option<String> {
     let c = &layer.content;

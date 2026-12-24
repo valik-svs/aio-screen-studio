@@ -22,12 +22,12 @@ use openh264::encoder::{
     Complexity, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod, QpRange, RateControlMode,
     UsageType,
 };
-use openh264::formats::{YUVSlices, YUVSource};
+use openh264::formats::{RgbaSliceU8, YUVBuffer, YUVSlices, YUVSource};
 use openh264::OpenH264API;
 use tiny_skia::{Pixmap, PremultipliedColorU8};
 
 use super::media::Channel;
-use super::theme::fit_rect;
+use super::theme::{fit_rect, Layer};
 
 /// How the YUV of a video turns into RGB. The copy keeps the source's own.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,6 +124,14 @@ pub struct Target {
     pub fit: String,
 }
 
+impl Target {
+    /// `None` for a layer too small to show anything.
+    pub fn of(layer: &Layer) -> Option<Target> {
+        let t = &layer.transform;
+        (t.width > 0.0 && t.height > 0.0).then(|| Target { width: t.width, height: t.height, fit: t.fit.clone() })
+    }
+}
+
 impl Copy {
     /// The copy of `file` for `target`: the stored one, or a new one that
     /// `open` starts reading. Returns once the first frame is ready, and fails
@@ -153,7 +161,7 @@ impl Copy {
         let job = Job {
             file: file.to_path_buf(),
             // Unique: the previous player's thread may still be winding down.
-            temporary: done.with_extension(format!("{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))),
+            temporary: temporary(&done),
             done,
             target: target.clone(),
             index: index.clone(),
@@ -257,6 +265,94 @@ impl Copy {
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+fn temporary(done: &Path) -> PathBuf {
+    done.with_extension(format!("{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// A copy made from pictures the app's window has decoded, for a video this
+/// Windows has no decoder for. It is made once, under the name `Copy::prepare`
+/// looks for, and from then on the daemon plays the video without the window.
+pub struct Recording {
+    writer: Writer,
+    entries: Vec<Entry>,
+    yuv: YUVBuffer,
+    uv: Vec<u8>,
+    first_ms: f64,
+    temporary: PathBuf,
+    done: PathBuf,
+}
+
+/// What `YUVBuffer` makes of RGB.
+const RECORDED: Colour = Colour { bt709: false, full_range: false };
+
+impl Recording {
+    /// `size` is that of the video. `None` when the daemon can play the file by
+    /// itself or has a copy; fails for a video with transparency, which a copy
+    /// cannot hold.
+    pub fn begin(file: &Path, cache: &Path, target: &Target, size: (u32, u32), deadline: Instant) -> Result<Option<Recording>, String> {
+        if has_alpha(file) {
+            return Err("a video with transparency".into());
+        }
+        if size.0 < 2 || size.1 < 2 {
+            return Err("the video has no picture".into());
+        }
+        if Copy::prepare(file, cache, target, deadline, open_file).is_ok() {
+            return Ok(None);
+        }
+        let meta = std::fs::metadata(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let done = cache.join(format!("{:016x}.aiovid", fingerprint(file, &meta, target)));
+        let temporary = temporary(&done);
+        let display = (size.0 as f32, size.1 as f32);
+        let (width, height) = copy_size(target, display, (size.0 as usize, size.1 as usize));
+        let writer = Writer::create(&temporary, width, height, display, RECORDED)?;
+        let yuv = YUVBuffer::new(width, height);
+        Ok(Some(Recording { writer, entries: Vec::new(), yuv, uv: Vec::new(), first_ms: 0.0, temporary, done }))
+    }
+
+    /// The size the pictures have to come in.
+    pub fn size(&self) -> (usize, usize) {
+        (self.writer.width, self.writer.height)
+    }
+
+    /// Adds the picture shown from `pts_ms` on. One that is not later than the
+    /// last is left out.
+    pub fn add(&mut self, pts_ms: f64, rgba: &[u8]) -> Result<(), String> {
+        let (width, height) = self.size();
+        if rgba.len() != width * height * 4 || !pts_ms.is_finite() {
+            return Err(format!("expected a picture of {width} x {height}"));
+        }
+        if self.entries.is_empty() {
+            self.first_ms = pts_ms;
+        }
+        let pts = pts_ms - self.first_ms;
+        if self.entries.last().is_some_and(|last| pts <= last.pts_ms) {
+            return Ok(());
+        }
+        self.yuv.read_rgba8(RgbaSliceU8::new(rgba, (width, height)));
+        self.uv.clear();
+        self.uv.extend(self.yuv.u().iter().zip(self.yuv.v()).flat_map(|(u, v)| [*u, *v]));
+        let picture = Picture { y: self.yuv.y(), uv: &self.uv, stride: width, width, height, colour: RECORDED, pts_ms, duration_ms: 0.0 };
+        self.entries.push(self.writer.add(&picture, pts)?);
+        Ok(())
+    }
+
+    /// Keeps the copy. `duration_ms` is the length of one loop.
+    pub fn finish(mut self, duration_ms: f64) -> Result<(), String> {
+        let last = self.entries.last().ok_or("the video has no frames")?.pts_ms;
+        let duration = if duration_ms.is_finite() { duration_ms.max(last + 1.0) } else { last + 1000.0 / COPY_FPS };
+        self.writer.finish(&self.entries, duration)?;
+        std::fs::rename(&self.temporary, &self.done).map_err(|e| format!("cannot keep the copy: {e}"))
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        // Nothing is there any more once it has finished. Windows removes an
+        // open file as soon as the writer lets go of it.
+        let _ = std::fs::remove_file(&self.temporary);
+    }
+}
 
 struct Job {
     file: PathBuf,
@@ -828,6 +924,44 @@ pub mod tests {
         let left = track.frame(0).pixel(20, 160).unwrap();
         assert!(left.red() > left.green() + 60, "the left half is red: {left:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Pictures sent by the window become a copy the daemon finds by itself.
+    #[test]
+    fn a_recording_is_played_like_any_copy() {
+        let (dir, file) = folder("recording");
+        let cache = dir.join("cache");
+        let target = Target { width: 64.0, height: 64.0, fit: "contain".into() };
+        let begin = || Recording::begin(&file, &cache, &target, (128, 128), soon()).unwrap();
+        let mut recording = begin().expect("nothing here can read the file");
+        let (w, h) = recording.size();
+        assert_eq!((w, h), (64, 64));
+        let shade = |n: u8| [200, n * 20, 40, 255].repeat(w * h);
+        assert!(recording.add(0.0, &[0; 7]).is_err());
+        for n in 0..10 {
+            recording.add(500.0 + n as f64 * 40.0, &shade(n)).unwrap();
+            // The same moment again.
+            recording.add(500.0 + n as f64 * 40.0, &shade(0)).unwrap();
+        }
+        recording.finish(400.0).unwrap();
+        assert!(begin().is_none(), "it is there now");
+
+        let copy = Copy::prepare(&file, &cache, &target, soon(), |_| Err("must not be opened".into())).unwrap();
+        let mut track = Track::new(copy, Channel::Colour).unwrap();
+        for (ms, n) in [(0.0, 0u8), (90.0, 2), (399.0, 9), (450.0, 1)] {
+            let index = track.frame_at(ms, 1.0, true);
+            let p = track.frame(index).pixels()[(32 * 64 + 32) as usize];
+            let off = |a: u8, b: u8| (a as i32 - b as i32).abs();
+            assert!(off(p.red(), 200) < 8 && off(p.green(), n * 20) < 8 && off(p.blue(), 40) < 8, "{ms} ms: {p:?}, expected step {n}");
+        }
+
+        let mut left = Recording::begin(&file, &cache, &Target { width: 32.0, ..target.clone() }, (128, 128), soon()).unwrap().unwrap();
+        let (w, h) = left.size();
+        left.add(0.0, &[9, 9, 9, 255].repeat(w * h)).unwrap();
+        drop(left);
+        let names: Vec<_> = std::fs::read_dir(&cache).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 1, "an unfinished one stays behind: {names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

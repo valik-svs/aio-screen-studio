@@ -1,9 +1,9 @@
 /** The right panel while there is no single layer to set up. */
 
-import { Cpu, Monitor, Trash2 } from "lucide-react";
+import { Cpu, Trash2 } from "lucide-react";
 import type { ThemeDocument, ThemeLayer } from "../themeDocument";
 import { t } from "../i18n";
-import { layerTypeIcon, layersNeedingWindow, unfinishedReason, videoLayers } from "./layerTypes";
+import { layerTypeIcon, unfinishedReason, videoLayers } from "./layerTypes";
 
 interface Props {
   document: ThemeDocument;
@@ -29,8 +29,6 @@ export function ThemePanel({ document: theme, selectedIds, onSelect, onRemove }:
     );
   }
 
-  const holding = layersNeedingWindow(theme);
-  const needsWindow = holding.length > 0;
   const unfinished = theme.layers
     .map((layer) => ({ layer, reason: unfinishedReason(theme, layer) }))
     .filter((entry) => entry.reason);
@@ -50,25 +48,18 @@ export function ThemePanel({ document: theme, selectedIds, onSelect, onRemove }:
     <section className="properties" aria-label={t("Properties")}>
       <div className="properties-body">
         <h3 className="panel-title">{t("Theme as a whole")}</h3>
-        <div className="drawn-by" data-window={needsWindow || undefined}>
-          {needsWindow ? <Monitor size={20} aria-hidden="true" /> : <Cpu size={20} aria-hidden="true" />}
+        <div className="drawn-by">
+          <Cpu size={20} aria-hidden="true" />
           <div>
-            <b>{t(needsWindow ? "Drawn by the app window" : "Drawn by the background process")}</b>
-            <p>
-              {t(
-                needsWindow
-                  ? "Screen capture needs it: closed to the tray, the window stays in memory. Without this layer it is unloaded."
-                  : "The window can be closed: it is unloaded from memory and the screen keeps going.",
-              )}
-            </p>
+            <b>{t("Drawn by the background process")}</b>
+            <p>{t("The window can be closed: it is unloaded from memory and the screen keeps going.")}</p>
           </div>
         </div>
-        {!needsWindow && videoLayers(theme).length > 0 && (
+        {videoLayers(theme).length > 0 && (
           <p className="hint">
-            {t("If Windows has no decoder for a video, the app window draws the theme and stays in memory.")}
+            {t("If Windows has no decoder for a video, the app window draws the theme until it has made a copy the background process can play. One with transparency keeps the window in memory.")}
           </p>
         )}
-        {needsWindow && <div className="theme-rows">{holding.map((layer) => row(layer))}</div>}
         {unfinished.length > 0 && (
           <>
             <h3 className="panel-title">{t("Needs finishing")}</h3>
