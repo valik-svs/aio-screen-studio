@@ -9,7 +9,8 @@ import { useAudioLevel } from "../audioLevel";
 import { readAnimationConfig } from "../themeDocument";
 import { pullCaptureFrame } from "../captureManager";
 import { t } from "../i18n";
-import { isLiveClockRunning, liveClockNow, subscribeLiveClock } from "../liveClock";
+import { subscribeLiveClock } from "../liveClock";
+import { useWindowShown } from "../windowShown";
 import { hasMetricVariables } from "../textVariables";
 import { hasSource as hasCanvasSource } from "./layerTypes";
 import type { FileUse } from "./LayerPalette";
@@ -23,7 +24,6 @@ interface Props {
   onDropFiles: (files: File[], use: FileUse) => void;
   /** True while frames are being fed to the panel: the preview then paints on
    *  the same clock, so the screen and the panel show the same instant. */
-  live: boolean;
   selectedIds: string[];
   onSelect: (ids: string[]) => void;
   onMove: (positions: LayerPosition[]) => void;
@@ -84,7 +84,7 @@ function toLocal(dx: number, dy: number, rotation: number) {
   };
 }
 
-export function CanvasStage({ document: theme, trial, onDropFiles, live, selectedIds, onSelect, onMove, onResize, onRotate }: Props) {
+export function CanvasStage({ document: theme, trial, onDropFiles, selectedIds, onSelect, onMove, onResize, onRotate }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const overlay = useRef<SVGSVGElement>(null);
   const frame = useRef<HTMLCanvasElement>(null);
@@ -152,31 +152,23 @@ export function CanvasStage({ document: theme, trial, onDropFiles, live, selecte
   const telemetryRef = useRef(telemetry);
   telemetryRef.current = telemetry;
 
+  function paint(timestamp: number) {
+    const ctx = frame.current?.getContext("2d");
+    if (ctx) drawThemeToCanvas(ctx, paintedRef.current, timestamp, telemetryRef.current);
+  }
+
+  // Painted on the very tick that produces the frame for the display, with that
+  // tick's timestamp: painting separately drew a different moment of the
+  // animation than the one the panel was given, which read as the panel stuttering.
+  // A window closed to the tray has nobody to paint for.
+  const windowShown = useWindowShown();
   useEffect(() => {
-    const paint = (timestamp: number) => {
-      const element = frame.current;
-      const ctx = element?.getContext("2d");
-      if (ctx) drawThemeToCanvas(ctx, paintedRef.current, timestamp, telemetryRef.current);
-    };
+    if (!windowShown) return;
+    return subscribeLiveClock(paint);
+  }, [windowShown]);
 
-    // While the display is being fed, paint on the very tick that produces its
-    // frame, with that tick's timestamp. Painting separately on
-    // requestAnimationFrame drew a different moment of the animation than the
-    // one the panel was given, which read as the panel stuttering.
-    if (isLiveClockRunning()) {
-      paint(liveClockNow());
-      return subscribeLiveClock(paint);
-    }
-
-    // Nothing is being sent: follow the monitor, so the editor stays smooth.
-    let handle = 0;
-    const tick = () => {
-      paint(performance.now());
-      handle = requestAnimationFrame(tick);
-    };
-    handle = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(handle);
-  }, [assetsReady, live]);
+  // An edit shows at once, so the picture keeps up with the hand between ticks.
+  useEffect(() => paint(performance.now()), [theme, positions, assetsReady]);
 
   useEffect(() => {
     const element = viewport.current;

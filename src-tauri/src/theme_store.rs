@@ -80,37 +80,43 @@ pub struct ThemeAsset {
 }
 
 pub fn list(app: &AppHandle) -> Result<Vec<ThemeSummary>, String> {
-    let root = themes_root(app)?;
+    let (themes, damaged) = list_from_root(&themes_root(app)?)?;
+    for error in damaged {
+        crate::diagnostics::record(app, "theme.skipped", &error);
+    }
+    Ok(themes)
+}
+
+/// The themes in a folder, and what is wrong with the folders that hold none:
+/// one damaged theme, or a copy cut short by a crash, must not hide the others.
+fn list_from_root(root: &Path) -> Result<(Vec<ThemeSummary>, Vec<String>), String> {
+    let (mut themes, mut damaged) = (Vec::new(), Vec::new());
     if !root.exists() {
-        return Ok(Vec::new());
+        return Ok((themes, damaged));
     }
 
-    let entries = fs::read_dir(&root)
+    let entries = fs::read_dir(root)
         .map_err(|error| format!("Cannot read theme directory {}: {error}", root.display()))?;
-    let mut themes = Vec::new();
-
     for entry in entries {
         let entry = entry.map_err(|error| format!("Cannot read theme directory entry: {error}"))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|error| format!("Cannot inspect theme directory entry: {error}"))?;
-        if !file_type.is_dir() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-
         let directory_id = entry.file_name().to_string_lossy().into_owned();
-        let document = load_from_root(&root, &directory_id)?;
-
-        themes.push(ThemeSummary {
-            id: document.id,
-            name: document.name,
-            version: document.version,
-        });
+        match load_from_root(root, &directory_id) {
+            Ok(document) => themes.push(ThemeSummary {
+                id: document.id,
+                name: document.name,
+                version: document.version,
+            }),
+            // The id only: the log never holds names or paths.
+            Err(_) => damaged.push(directory_id),
+        }
     }
 
     // Deliberately preserve filesystem order. The product must not introduce
     // sorting before a separate product decision.
-    Ok(themes)
+    Ok((themes, damaged))
 }
 
 /// Read one existing document without mutating the filesystem.
@@ -403,30 +409,29 @@ pub(crate) fn write_new_document(directory: &Path, document: &ThemeDocument) -> 
 }
 
 fn write_document_atomically(directory: &Path, document: &ThemeDocument) -> Result<(), String> {
-    let destination = directory.join(THEME_FILE);
-    let temporary = directory.join(format!(".{THEME_FILE}.{}.tmp", document.id));
     let bytes = serde_json::to_vec_pretty(document)
         .map_err(|error| format!("Cannot serialize theme document: {error}"))?;
+    replace_file(&directory.join(THEME_FILE), &bytes)
+        .map_err(|error| format!("Cannot write theme document: {error}"))
+}
 
-    let write_result = (|| -> Result<(), String> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| format!("Cannot create temporary theme document: {error}"))?;
-        file.write_all(&bytes)
-            .map_err(|error| format!("Cannot write temporary theme document: {error}"))?;
-        file.sync_all()
-            .map_err(|error| format!("Cannot flush temporary theme document: {error}"))?;
-        fs::rename(&temporary, &destination)
-            .map_err(|error| format!("Cannot finalize theme document: {error}"))?;
-        Ok(())
+/// Replaces a file so that a crash or a power cut leaves the old one or the new
+/// one, never a part. The temporary name is new every time: two saves at once
+/// must not meet in one file.
+pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = path.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4()));
+    let result = (|| {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
     })();
-
-    if write_result.is_err() {
+    if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    write_result
+    result
 }
 
 fn read_document(path: &Path) -> Result<ThemeDocument, String> {
@@ -563,6 +568,24 @@ mod tests {
         assert!(document.layers.is_empty());
         assert!(document.assets.is_empty());
         assert!(validate_document(&document).is_ok());
+    }
+
+    #[test]
+    fn a_damaged_theme_does_not_hide_the_others() {
+        let root = std::env::temp_dir().join(format!("aio-screen-studio-test-{}", Uuid::new_v4()));
+        let ids: Vec<String> = (0..2).map(|_| Uuid::new_v4().to_string()).collect();
+        for id in &ids {
+            fs::create_dir_all(root.join(id)).unwrap();
+            write_new_document(&root.join(id), &empty_document(id.clone(), "Example".into())).unwrap();
+        }
+        fs::write(root.join(&ids[0]).join(THEME_FILE), "{ cut sho").unwrap();
+        // Left behind by a copy that a crash cut short.
+        fs::create_dir(root.join(format!(".{}.copy.tmp", Uuid::new_v4()))).unwrap();
+
+        let (themes, damaged) = list_from_root(&root).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(themes.iter().map(|theme| &theme.id).collect::<Vec<_>>(), [&ids[1]]);
+        assert_eq!(damaged.len(), 2);
     }
 
     #[test]

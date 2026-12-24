@@ -37,21 +37,9 @@ windows = { version = "0.61", features = [
 opt-level = 2
 
 [profile.release]
-opt-level = "s"
+# Speed over size: "s" also reached the C++ of OpenH264. It costs about 1 MB.
+opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
-
-# The renderer's inner loops (tiny-skia's pipelines, glyph shaping, image
-# scaling) are several times slower when optimised for size.
-[profile.release.package.tiny-skia]
-opt-level = 3
-[profile.release.package.tiny-skia-path]
-opt-level = 3
-[profile.release.package.rustybuzz]
-opt-level = 3
-[profile.release.package.ttf-parser]
-opt-level = 3
-[profile.release.package.image]
-opt-level = 3

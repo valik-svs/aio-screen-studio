@@ -168,6 +168,8 @@ export interface EffectFrame {
   timestamp: number;
   /** Seconds scaled by speed and direction: the clock stateless effects run on. */
   seconds: number;
+  /** `seconds` counted at the pace of the sound: see `loudSeconds`. */
+  loud: number;
   /** Audio drive 0–1; 1 when the layer does not react to sound. */
   level: number;
   baseAlpha: number;
@@ -229,10 +231,15 @@ function harmonograph(f: EffectFrame) {
   const f3 = 3 + Math.cos(t * 0.017) * 0.02, f4 = 2 + Math.cos(t * 0.019) * 0.02;
   const window = 6 + config.density * 50;
   const points = Math.round(window * 40);
-  const head = t * 1.6;
+  // How far each pendulum has swung: its frequency summed over time. The
+  // frequency times all the time so far would whirl faster every hour.
+  const rising = (f0: number, w: number) => 1.6 * (f0 * t + (0.02 * (1 - Math.cos(t * w))) / w);
+  const falling = (f0: number, w: number) => 1.6 * (f0 * t + (0.02 * Math.sin(t * w)) / w);
+  const s1 = rising(2, 0.013), s2 = rising(3, 0.011), s3 = falling(3, 0.017), s4 = falling(2, 0.019);
+  // `s` is counted back from the pen, which is at 0.
   const at = (s: number): [number, number] => [
-    cx + size * (Math.sin(f1 * s) + Math.sin(f2 * s + 1.3)),
-    cy + size * (Math.sin(f3 * s + 0.7) + Math.sin(f4 * s + 2.1)),
+    cx + size * (Math.sin(s1 + f1 * s) + Math.sin(s2 + f2 * s + 1.3)),
+    cy + size * (Math.sin(s3 + f3 * s + 0.7) + Math.sin(s4 + f4 * s + 2.1)),
   ];
   const chunks = 24;
   ctx.lineWidth = Math.max(1, 1.4 * config.scale);
@@ -244,13 +251,13 @@ function harmonograph(f: EffectFrame) {
     ctx.globalAlpha = f.baseAlpha * Math.pow(progress, 1.6 - config.trail);
     ctx.beginPath();
     for (let p = from; p <= to; p++) {
-      const [x, y] = at(head - window + (p / points) * window);
+      const [x, y] = at((p / points) * window - window);
       if (p === from) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
     ctx.stroke();
   }
-  const [hx, hy] = at(head);
+  const [hx, hy] = at(0);
   ctx.globalAlpha = f.baseAlpha;
   ctx.fillStyle = css(mix(shade(config, 1), WHITE, 0.6));
   ctx.beginPath();
@@ -262,7 +269,7 @@ function harmonograph(f: EffectFrame) {
 function snow(f: EffectFrame) {
   const { ctx, config } = f;
   const count = Math.round(20 + config.density * 220);
-  const t = f.seconds * (0.75 + f.level * 0.5);
+  const t = f.seconds * 0.75 + f.loud * 0.5;
   const overscan = Math.abs(config.wind) * f.height * 0.8;
   const a = rgbOf(config.color), b = rgbOf(config.color2);
   for (let d = 0; d < count; d++) {

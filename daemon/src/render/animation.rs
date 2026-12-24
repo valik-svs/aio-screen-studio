@@ -131,6 +131,16 @@ fn shade(cfg: &Config, t: f32) -> Rgb {
 
 const WHITE: Rgb = [255.0; 3];
 
+/// `x` radians, wrapped to one turn.
+fn turn(x: f64) -> f32 {
+    x.rem_euclid(std::f64::consts::TAU) as f32
+}
+
+/// The part of `x` past the last whole number.
+fn cycle(x: f64) -> f32 {
+    x.rem_euclid(1.0) as f32
+}
+
 fn hash(n: f32) -> f32 {
     noise(n as f64) as f32
 }
@@ -196,6 +206,8 @@ pub struct AnimState {
     trail: Option<Pixmap>,
     rng: Option<Rng>,
     material: Option<material::State>,
+    /// `Frame::loud` and the `Frame::seconds` it was counted up to.
+    loud: Option<(f64, f64)>,
 }
 
 impl AnimState {
@@ -224,8 +236,14 @@ pub struct Frame<'a> {
     pub height: f32,
     /// Layer clock in ms, before speed.
     pub timestamp: f64,
-    /// Seconds scaled by speed and direction.
-    pub seconds: f32,
+    /// Seconds scaled by speed and direction. A theme runs for weeks, and an f32
+    /// has lost a frame's worth of precision after one: work out phases in f64
+    /// and narrow them only once wrapped, with `turn` or `cycle`.
+    pub seconds: f64,
+    /// `seconds` counted at the pace of the sound: the level summed over time. A
+    /// level multiplied by all the time that has passed throws the picture
+    /// about, further with every minute. Equal to `seconds` without sound.
+    pub loud: f64,
     pub level: f32,
 }
 
@@ -237,12 +255,24 @@ pub fn draw(s: &mut Surface, fonts: &mut Fonts, state: &mut AnimState, layer: &L
         drive_level = ((drive_level - 0.25) * 1.7).clamp(0.0, 1.0);
     }
     let (width, height) = (layer.transform.width, layer.transform.height);
+    let seconds = timestamp / 1000.0 * cfg.speed as f64 * if cfg.reverse { -1.0 } else { 1.0 };
+    let loud = if cfg.audio {
+        let (held, at) = state.loud.unwrap_or((seconds * drive_level as f64, seconds));
+        // A change of speed moves `seconds` at once; that is not time passing.
+        let passed = seconds - at;
+        let passed = if passed.abs() < 4.0 { passed } else { 0.0 };
+        state.loud = Some((held + passed * drive_level as f64, seconds));
+        held + passed * drive_level as f64
+    } else {
+        seconds
+    };
     let f = Frame {
         cfg: &cfg,
         width,
         height,
         timestamp,
-        seconds: (timestamp / 1000.0) as f32 * cfg.speed * if cfg.reverse { -1.0 } else { 1.0 },
+        seconds,
+        loud,
         level: drive_level,
     };
     match cfg.preset.as_str() {
@@ -275,7 +305,7 @@ fn matrix(s: &mut Surface, fonts: &mut Fonts, f: &Frame) {
     let cell = ((f.width.min(f.height) / 18.0) * cfg.scale).round().max(6.0);
     let columns = (f.width / cell).floor().max(1.0) as i64;
     let rows = ((f.height / cell).ceil() + 2.0).max(1.0) as i64;
-    let drive = cfg.speed as f64 * (0.6 + f.level as f64 * 0.8) * if cfg.reverse { -1.0 } else { 1.0 };
+    let fallen = f.seconds * 0.6 + f.loud * 0.8;
     let spec = FontSpec::new("Consolas, monospace", cell);
     let color = color_or(&cfg.color_css, Color::from_rgba8(0x57, 0xd9, 0x8a, 255));
     let tick = (f.timestamp / 90.0).floor();
@@ -285,7 +315,7 @@ fn matrix(s: &mut Surface, fonts: &mut Fonts, f: &Frame) {
             continue;
         }
         let column_speed = 0.4 + noise(c * 1.9) * 0.9;
-        let raw_head = f.timestamp / 1000.0 * column_speed * drive + noise(c * 5.1) * rows as f64;
+        let raw_head = fallen * column_speed + noise(c * 5.1) * rows as f64;
         let head = raw_head.rem_euclid(rows as f64);
         let trail = (3.0 + noise(c * 7.3) * 6.0 + f.level as f64 * 4.0).round() as i64;
         for step in 0..trail {
@@ -326,8 +356,8 @@ fn starfield(s: &mut Surface, f: &Frame) {
     for star in 0..count {
         let n = star as f32;
         let angle = hash(n * 2.3) * TAU;
-        let raw = hash(n * 5.7) + f.seconds * (0.15 + hash(n * 3.1) * 0.25) * (0.6 + f.level * 0.8);
-        let phase = raw.rem_euclid(1.0);
+        let pace = 0.15 + hash(n * 3.1) * 0.25;
+        let phase = cycle(hash(n * 5.7) as f64 + (f.seconds * 0.6 + f.loud * 0.8) * pace as f64);
         let distance = phase * reach;
         let size = (phase * 2.4 * cfg.scale).max(0.6);
         if let Some(p) = circle(cx + angle.cos() * distance, cy + angle.sin() * distance, size) {
@@ -345,11 +375,12 @@ fn waves(s: &mut Surface, f: &Frame) {
         let l = line as f32;
         let offset = l / lines as f32;
         let amplitude = (f.height / 6.0) * cfg.scale * (0.35 + f.level * 0.65) * (0.5 + hash(l * 4.1));
+        let phase = turn(f.seconds * (1.0 + l as f64 * 0.2));
         let mut pts = Vec::new();
         let mut x = 0.0;
         while x <= f.width {
             let t = x / f.width;
-            let y = f.height * (0.15 + offset * 0.7) + (t * TAU * (1.0 + l * 0.35) + f.seconds * (1.0 + l * 0.2)).sin() * amplitude;
+            let y = f.height * (0.15 + offset * 0.7) + (t * TAU * (1.0 + l * 0.35) + phase).sin() * amplitude;
             pts.push((x, y));
             x += 2.0;
         }
@@ -372,10 +403,11 @@ fn orbit(s: &mut Surface, f: &Frame) {
         if let Some(p) = arc(cx, cy, radius, 0.0, TAU) {
             s.stroke(&p, color, 0.16, 1.0, LineCap::Butt);
         }
+        let dir = if ring % 2 == 1 { -1.0 } else { 1.0 };
+        let spin = turn(f.seconds * (0.35 + r as f64 * 0.13) * dir);
         for dot in 0..dots {
             let d = dot as f32;
-            let dir = if ring % 2 == 1 { -1.0 } else { 1.0 };
-            let angle = d / dots as f32 * TAU + f.seconds * (0.35 + r * 0.13) * dir;
+            let angle = d / dots as f32 * TAU + spin;
             let size = (1.2 + hash(d * 4.7 + r) * 2.2) * cfg.scale * (0.7 + f.level * 0.4);
             if let Some(p) = circle(cx + angle.cos() * radius, cy + angle.sin() * radius, size) {
                 s.fill(&p, color, 0.35 + hash(d * 3.9 + r) * 0.65);
@@ -391,7 +423,7 @@ fn ripples(s: &mut Surface, f: &Frame) {
     let reach = f.width.hypot(f.height) * 0.56 * cfg.scale;
     let width = (2.0 * cfg.scale).max(1.0);
     for ring in 0..rings {
-        let phase = (ring as f32 / rings as f32 + f.seconds * (0.18 + f.level * 0.13)).rem_euclid(1.0);
+        let phase = cycle(ring as f64 / rings as f64 + f.seconds * 0.18 + f.loud * 0.13);
         if let Some(p) = arc(f.width / 2.0, f.height / 2.0, (phase * reach).max(1.0), 0.0, TAU) {
             s.stroke(&p, color, (1.0 - phase) * 0.85, width, LineCap::Butt);
         }
@@ -406,7 +438,7 @@ fn aurora(s: &mut Surface, f: &Frame) {
         let r = ribbon as f32;
         let centre = f.height * (r + 1.0) / (ribbons as f32 + 1.0);
         let amplitude = f.height * 0.08 * cfg.scale * (0.6 + f.level * 0.5);
-        let phase = f.seconds * (0.5 + r * 0.12) + r * 1.7;
+        let phase = turn(f.seconds * (0.5 + r as f64 * 0.12)) + r * 1.7;
         let mut top = Vec::new();
         let mut x = 0.0;
         while x <= f.width {
@@ -433,7 +465,7 @@ fn bars(s: &mut Surface, f: &Frame, inputs: &Inputs) {
     let spectrum: &[f32] = if cfg.audio && cfg.reaction == "spectrum" && inputs.audio.active { &inputs.audio.bands } else { &[] };
     for bar in 0..bars {
         let b = bar as f32;
-        let wobble = (f.seconds * (1.2 + hash(b * 2.7) * 1.6) + hash(b * 6.1) * PI * 2.0).sin();
+        let wobble = (turn(f.seconds * (1.2 + hash(b * 2.7) as f64 * 1.6)) + hash(b * 6.1) * PI * 2.0).sin();
         let value = if spectrum.is_empty() {
             ((0.5 + wobble * 0.5) * (0.35 + f.level * 0.75)).clamp(0.05, 1.0)
         } else {
@@ -489,8 +521,8 @@ fn lava(s: &mut Surface, state: &mut AnimState, f: &Frame) {
     let mut balls = Vec::with_capacity(count);
     for b in 0..count {
         let n = b as f32;
-        let bx = wf * (0.5 + (t * (0.21 + hash(n * 1.3) * 0.3) + hash(n * 2.1) * 6.28).sin() * 0.38);
-        let by = hf * (0.5 + (t * (0.17 + hash(n * 3.7) * 0.25) + hash(n * 4.9) * 6.28).sin() * 0.4);
+        let bx = wf * (0.5 + (turn(t * (0.21 + hash(n * 1.3) as f64 * 0.3)) + hash(n * 2.1) * 6.28).sin() * 0.38);
+        let by = hf * (0.5 + (turn(t * (0.17 + hash(n * 3.7) as f64 * 0.25)) + hash(n * 4.9) * 6.28).sin() * 0.4);
         let r = side * (0.07 + hash(n * 5.3) * 0.07) * cfg.scale * (0.85 + f.level * 0.3);
         balls.push((bx, by, r * r));
     }
@@ -538,13 +570,18 @@ fn harmonograph(s: &mut Surface, f: &Frame) {
     let f2 = 3.0 + (t * 0.011).sin() * 0.02;
     let f3 = 3.0 + (t * 0.017).cos() * 0.02;
     let f4 = 2.0 + (t * 0.019).cos() * 0.02;
-    let window = 6.0 + cfg.density * 50.0;
+    let window = 6.0 + cfg.density as f64 * 50.0;
     let points = (window * 40.0).round() as usize;
-    let head = t * 1.6;
-    let at = |p: f32| {
+    // How far each pendulum has swung: its frequency summed over time. The
+    // frequency times all the time so far would whirl faster every hour.
+    let rising = |f0: f64, w: f64| 1.6 * (f0 * t + 0.02 * (1.0 - (t * w).cos()) / w);
+    let falling = |f0: f64, w: f64| 1.6 * (f0 * t + 0.02 * (t * w).sin() / w);
+    let (s1, s2, s3, s4) = (rising(2.0, 0.013), rising(3.0, 0.011), falling(3.0, 0.017), falling(2.0, 0.019));
+    // `p` is counted back from the pen, which is at 0.
+    let at = |p: f64| {
         (
-            cx + size * ((f1 * p).sin() + (f2 * p + 1.3).sin()),
-            cy + size * ((f3 * p + 0.7).sin() + (f4 * p + 2.1).sin()),
+            cx + size * ((s1 + f1 * p).sin() + (s2 + f2 * p + 1.3).sin()) as f32,
+            cy + size * ((s3 + f3 * p + 0.7).sin() + (s4 + f4 * p + 2.1).sin()) as f32,
         )
     };
     let chunks = 24;
@@ -553,13 +590,13 @@ fn harmonograph(s: &mut Surface, f: &Frame) {
         let from = (c * points) / chunks;
         let to = ((c + 1) * points) / chunks;
         let progress = (c + 1) as f32 / chunks as f32;
-        let color = shade(cfg, if cfg.rainbow { progress * 0.8 + t * 0.02 } else { progress });
-        let pts: Vec<(f32, f32)> = (from..=to).map(|p| at(head - window + (p as f32 / points as f32) * window)).collect();
+        let color = shade(cfg, if cfg.rainbow { progress * 0.8 + cycle(t * 0.02) } else { progress });
+        let pts: Vec<(f32, f32)> = (from..=to).map(|p| at((p as f64 / points as f64) * window - window)).collect();
         if let Some(path) = polyline(&pts, false) {
             s.stroke(&path, col(color), progress.powf(1.6 - cfg.trail), width, LineCap::Round);
         }
     }
-    let (hx, hy) = at(head);
+    let (hx, hy) = at(0.0);
     if let Some(p) = circle(hx, hy, (2.5 * cfg.scale).max(1.5)) {
         s.fill(&p, col(mix(shade(cfg, 1.0), WHITE, 0.6)), 1.0);
     }
@@ -568,15 +605,15 @@ fn harmonograph(s: &mut Surface, f: &Frame) {
 fn snow(s: &mut Surface, f: &Frame) {
     let cfg = f.cfg;
     let count = (20.0 + cfg.density * 220.0).round() as i32;
-    let t = f.seconds * (0.75 + f.level * 0.5);
+    let t = f.seconds * 0.75 + f.loud * 0.5;
     let overscan = cfg.wind.abs() * f.height * 0.8;
     for d in 0..count {
         let n = d as f32;
         let depth = hash(n * 7.1);
         let span = f.height + 8.0;
-        let progress = (hash(n * 3.3) + t * (0.08 + depth * 0.12)).rem_euclid(1.0);
+        let progress = cycle(hash(n * 3.3) as f64 + t * (0.08 + depth as f64 * 0.12));
         let y = progress * span - 4.0;
-        let sway = (t * (1.0 + depth) + n).sin() * 6.0 * cfg.scale;
+        let sway = (turn(t * (1.0 + depth as f64)) + n).sin() * 6.0 * cfg.scale;
         let x = hash(n * 1.9) * (f.width + overscan * 2.0) - overscan + cfg.wind * y * 0.8 + sway;
         let color = if cfg.rainbow { hue(hash(n * 2.7)) } else { mix(cfg.color2, cfg.color, depth) };
         if let Some(p) = circle(x, y, (0.8 + depth * 2.2) * cfg.scale) {

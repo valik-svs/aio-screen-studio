@@ -302,7 +302,7 @@ impl Renderer {
                 let frame = if theme::video_asset(layer).is_some() {
                     self.media.track(&layer.id)?.frame_at(ms, speed, looping)
                 } else {
-                    self.media.get(&c.text("assetPath", "")).frame_at(ms as f32, speed, looping)
+                    self.media.get(&c.text("assetPath", "")).frame_at(ms, speed, looping)
                 };
                 Some(format!("{own}|{frame}"))
             }
@@ -389,7 +389,7 @@ impl Renderer {
             if is_video {
                 self.media.track(&layer.id).map_or(0, |track| track.frame_at(ms, speed, looping))
             } else {
-                self.media.get(&asset).frame_at(ms as f32, speed, looping)
+                self.media.get(&asset).frame_at(ms, speed, looping)
             }
         } else {
             0
@@ -674,6 +674,25 @@ mod tests {
             let frame = r.render(1000.0 + f as f64 * 1000.0 / 30.0, &inputs);
             assert!(frame != last.as_slice(), "frame {f} repeats");
             last = frame.to_vec();
+        }
+    }
+
+    /// The clock starts with the theme, which stays up for weeks: a phase kept in
+    /// an f32 moved in half the frames after one week and a quarter after two.
+    #[test]
+    fn animations_stay_smooth_for_weeks() {
+        let history = History::new();
+        let inputs = Inputs { telemetry: None, history: &history, audio: AudioInput::default() };
+        let weeks = 60.0 * 24.0 * 3600.0 * 1000.0;
+        for preset in ["starfield", "waves", "bars", "orbit", "ripples", "aurora", "lava", "harmonograph", "snow"] {
+            let t = theme(vec![layer("a", "animation", 0.0, 0.0, 320.0, 320.0, json!({ "preset": preset }))]);
+            let mut r = Renderer::new(t, &std::env::temp_dir(), 0);
+            let mut last = Vec::new();
+            for f in 0..30 {
+                let frame = r.render(weeks + f as f64 * 1000.0 / 30.0, &inputs);
+                assert!(frame != last.as_slice(), "{preset}: frame {f} repeats");
+                last = frame.to_vec();
+            }
         }
     }
 

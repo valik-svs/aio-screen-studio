@@ -67,7 +67,8 @@ impl H264Encoder {
         if rgba.len() != side * side * 4 {
             return Err(format!("expected a {side} x {side} RGBA frame, got {} bytes", rgba.len()));
         }
-        self.yuv.read_rgb(RgbaSliceU8::new(rgba, (side, side)));
+        // `read_rgb` takes a pixel at a time and is 18 times slower.
+        self.yuv.read_rgba8(RgbaSliceU8::new(rgba, (side, side)));
         let stream = self.encoder.encode(&self.yuv).map_err(|e| format!("OpenH264 encode failed: {e}"))?;
         stream.write_vec(&mut self.buf);
         // Every access unit is complete when encode returns; a sentinel start

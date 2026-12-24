@@ -176,8 +176,11 @@ export async function primeBakedLayers(themeId: string, layers: ThemeLayer[]): P
           canvas.height = bitmap.height;
           canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
           bitmap.close();
-          cache.set(memoryKey(themeId, layer), { fingerprint: fingerprint(layer), canvas });
-          onDisk.set(memoryKey(themeId, layer), cacheKey(layer));
+          const id = memoryKey(themeId, layer);
+          // The layer was saved again while its old picture was being read.
+          if (saved.get(id) !== fingerprint(layer)) return;
+          cache.set(id, { fingerprint: fingerprint(layer), canvas });
+          onDisk.set(id, cacheKey(layer));
         } catch {
           // No cached copy, or it could not be decoded: it will be drawn once.
         }

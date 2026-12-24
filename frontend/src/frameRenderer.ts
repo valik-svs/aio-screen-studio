@@ -652,6 +652,23 @@ export function drawCaptureLayer(ctx: CanvasRenderingContext2D, layer: ThemeLaye
 
 const MATRIX_GLYPHS = "01ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉ";
 
+const loudClocks = new Map<string, { loud: number; at: number }>();
+
+/**
+ * The sound level summed over the layer's time. A level multiplied by all the
+ * time that has passed throws the picture about, further with every minute.
+ */
+function loudSeconds(key: string, seconds: number, level: number): number {
+  const clock = loudClocks.get(key) ?? { loud: seconds * level, at: seconds };
+  // A change of speed or a restart moves `seconds` at once; that is not time passing.
+  const passed = seconds - clock.at;
+  if (Math.abs(passed) < 4) clock.loud += passed * level;
+  clock.at = seconds;
+  if (!loudClocks.has(key) && loudClocks.size > 48) loudClocks.clear();
+  loudClocks.set(key, clock);
+  return clock.loud;
+}
+
 /**
  * Matrix rain. Every column is a function of the frame time and its index, so
  * the same timestamp always paints the same frame — the editor preview and the
@@ -681,6 +698,9 @@ export function drawAnimationLayer(ctx: CanvasRenderingContext2D, key: string, l
     return;
   }
 
+  const seconds = (timestamp / 1000) * config.speed * (config.direction === "reverse" ? -1 : 1);
+  const loud = config.audioSource === "system" ? loudSeconds(key, seconds, driveLevel) : seconds;
+
   const procedural = drawProceduralEffect({
     ctx,
     key,
@@ -688,7 +708,8 @@ export function drawAnimationLayer(ctx: CanvasRenderingContext2D, key: string, l
     width,
     height,
     timestamp,
-    seconds: (timestamp / 1000) * config.speed * (config.direction === "reverse" ? -1 : 1),
+    seconds,
+    loud,
     level: driveLevel,
     baseAlpha,
   });
@@ -698,7 +719,7 @@ export function drawAnimationLayer(ctx: CanvasRenderingContext2D, key: string, l
   }
 
   if (config.preset !== "matrix") {
-    drawAnimationPreset(ctx, config, width, height, timestamp, driveLevel, baseAlpha);
+    drawAnimationPreset(ctx, config, width, height, seconds, loud, driveLevel, baseAlpha);
     return;
   }
 
@@ -707,7 +728,7 @@ export function drawAnimationLayer(ctx: CanvasRenderingContext2D, key: string, l
   const rows = Math.max(1, Math.ceil(height / cell) + 2);
   // Audio reaction lifts both the speed and the trail length; without a source
   // `level` stays at 1 and the animation runs steadily.
-  const drive = config.speed * (0.6 + driveLevel * 0.8) * (config.direction === "reverse" ? -1 : 1);
+  const fallen = seconds * 0.6 + loud * 0.8;
   ctx.font = `${cell}px Consolas, monospace`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -715,7 +736,7 @@ export function drawAnimationLayer(ctx: CanvasRenderingContext2D, key: string, l
   for (let column = 0; column < columns; column++) {
     if (noise(column * 3.7) > config.density) continue;
     const columnSpeed = 0.4 + noise(column * 1.9) * 0.9;
-    const rawHead = (timestamp / 1000) * columnSpeed * drive + noise(column * 5.1) * rows;
+    const rawHead = fallen * columnSpeed + noise(column * 5.1) * rows;
     const head = ((rawHead % rows) + rows) % rows;
     const trail = Math.round(3 + noise(column * 7.3) * 6 + driveLevel * 4);
 
@@ -743,12 +764,11 @@ function drawAnimationPreset(
   config: ReturnType<typeof readAnimationConfig>,
   width: number,
   height: number,
-  timestamp: number,
+  seconds: number,
+  loud: number,
   level: number,
   baseAlpha: number
 ) {
-  const seconds = (timestamp / 1000) * config.speed * (config.direction === "reverse" ? -1 : 1);
-
   if (config.preset === "starfield") {
     // Stars stream outwards from the middle; density decides how many there are.
     const count = Math.round(20 + config.density * 180);
@@ -757,7 +777,7 @@ function drawAnimationPreset(
     const reach = Math.hypot(centreX, centreY);
     for (let star = 0; star < count; star++) {
       const angle = noise(star * 2.3) * Math.PI * 2;
-      const rawPhase = noise(star * 5.7) + seconds * (0.15 + noise(star * 3.1) * 0.25) * (0.6 + level * 0.8);
+      const rawPhase = noise(star * 5.7) + (seconds * 0.6 + loud * 0.8) * (0.15 + noise(star * 3.1) * 0.25);
       const phase = ((rawPhase % 1) + 1) % 1;
       const distance = phase * reach;
       const size = Math.max(0.6, phase * 2.4 * config.scale);
@@ -828,7 +848,7 @@ function drawAnimationPreset(
     ctx.strokeStyle = config.color;
     ctx.lineWidth = Math.max(1, 2 * config.scale);
     for (let ring = 0; ring < rings; ring++) {
-      const rawPhase = ring / rings + seconds * (0.18 + level * 0.13);
+      const rawPhase = ring / rings + seconds * 0.18 + loud * 0.13;
       const phase = ((rawPhase % 1) + 1) % 1;
       ctx.globalAlpha = baseAlpha * (1 - phase) * 0.85;
       ctx.beginPath();

@@ -12,7 +12,7 @@ import { mediaKindForFile } from "../mediaManager";
 import { guessFit, guessMaskChannel } from "../mediaInspect";
 import { TRIAL_LAYER_ID } from "../layerBaking";
 import { t } from "../i18n";
-import { LIVE_FPS, startLiveClock, stopLiveClock, subscribeLiveClock } from "../liveClock";
+import { subscribeLiveClock } from "../liveClock";
 import { GestureContext } from "./controls";
 import { showToast } from "../toasts";
 
@@ -259,7 +259,6 @@ export function EditorView({
   useEffect(() => {
     if (!irlActive) return;
     let cancelled = false;
-    startLiveClock(LIVE_FPS);
     const unsubscribe = subscribeLiveClock((timestamp) => {
       const current = documentRef.current;
       if (!current || sending.current || cancelled) return;
@@ -271,7 +270,6 @@ export function EditorView({
     return () => {
       cancelled = true;
       unsubscribe();
-      stopLiveClock();
     };
   }, [irlActive, onSendLive]);
 
@@ -291,6 +289,22 @@ export function EditorView({
   // The list reads top-down: the first row is the layer drawn last, on top.
   const listed = [...document.layers].reverse();
 
+  /**
+   * Gives a layer the file just imported for it. Built on the draft as it is
+   * now: the import takes a while, and edits made meanwhile must stay.
+   */
+  function giveImported(layerId: string, asset: ThemeAsset, content: Record<string, unknown>) {
+    const current = documentRef.current;
+    if (!current?.layers.some((layer) => layer.id === layerId)) return;
+    draftRef.current.update({
+      ...current,
+      assets: [...current.assets, asset],
+      layers: current.layers.map((layer) =>
+        layer.id === layerId ? { ...layer, content: { ...layer.content, ...content } } : layer
+      ),
+    });
+  }
+
   async function importMedia(file: File) {
     const kind = mediaKindForFile(file.name);
     if (!kind || !selectedLayer) {
@@ -303,15 +317,7 @@ export function EditorView({
       return;
     }
     setError(null);
-    draft.update({
-      ...document!,
-      assets: [...document!.assets, asset],
-      layers: document!.layers.map((layer) =>
-        layer.id === selectedLayer.id
-          ? { ...layer, content: { ...layer.content, assetId: asset.id, assetPath: asset.path, kind } }
-          : layer
-      ),
-    });
+    giveImported(selectedLayer.id, asset, { assetId: asset.id, assetPath: asset.path, kind });
   }
 
   async function importMask(file: File) {
@@ -325,25 +331,12 @@ export function EditorView({
       return;
     }
     setError(null);
-    draft.update({
-      ...document!,
-      assets: [...document!.assets, asset],
-      layers: document!.layers.map((layer) =>
-        layer.id === selectedLayer.id
-          ? {
-              ...layer,
-              content: {
-                ...layer.content,
-                source: "file",
-                assetPath: asset.path,
-                // The kind decides how the frame is fetched later: a GIF is
-                // baked into frames, a video plays in an element, everything
-                // else is one still picture.
-                assetKind: mediaKindForFile(file.name) ?? "image",
-              },
-            }
-          : layer
-      ),
+    giveImported(selectedLayer.id, asset, {
+      source: "file",
+      assetPath: asset.path,
+      // The kind decides how the frame is fetched later: a GIF is baked into
+      // frames, a video plays in an element, everything else is one still picture.
+      assetKind: mediaKindForFile(file.name) ?? "image",
     });
   }
 
@@ -702,7 +695,6 @@ export function EditorView({
         <CanvasStage
           document={tried?.document ?? document}
           trial={tried?.layer.name ?? null}
-          live={irlActive}
           selectedIds={tried ? [tried.layer.id] : selectedIds}
           onDropFiles={async (files, use) => {
             // One by one, so the layers keep the order the files came in.

@@ -16,6 +16,9 @@ use tiny_skia::Pixmap;
 use super::canvas::pixmap_from_rgba;
 use super::video::{self, Copy, Target, Track};
 
+/// All frames of one GIF together, 1 GB decoded.
+const MAX_GIF_PIXELS: usize = 256 * 1024 * 1024;
+
 pub enum Media {
     Still(RgbaImage),
     /// Composited frames and their delays in ms.
@@ -33,21 +36,22 @@ impl Media {
     }
 
     /// Frame index at `elapsed_ms` of layer time, as the frontend's `gifFrameAt`.
-    pub fn frame_at(&self, timestamp: f32, speed: f32, looping: bool) -> usize {
+    pub fn frame_at(&self, timestamp: f64, speed: f32, looping: bool) -> usize {
         let Media::Animated { frames, total } = self else { return 0 };
         if frames.is_empty() {
             return 0;
         }
         let rate = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 };
-        let elapsed = timestamp.max(0.0) * rate;
-        if !looping && elapsed >= *total {
+        let total = *total as f64;
+        let elapsed = timestamp.max(0.0) * rate as f64;
+        if !looping && elapsed >= total {
             return frames.len() - 1;
         }
         let offset = elapsed % total;
         let mut acc = 0.0;
         for (i, (_, delay)) in frames.iter().enumerate() {
             acc += delay;
-            if offset <= acc {
+            if offset <= acc as f64 {
                 return i;
             }
         }
@@ -141,7 +145,16 @@ impl MediaCache {
             if let Ok(decoder) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&bytes)) {
                 let mut frames = Vec::new();
                 let mut total = 0.0;
-                for frame in decoder.into_frames().flatten() {
+                // Stops at the first bad frame: for a file cut short the decoder
+                // answers with the same error for ever.
+                let mut room = MAX_GIF_PIXELS;
+                for frame in decoder.into_frames().map_while(Result::ok) {
+                    let size = frame.buffer().pixels().len();
+                    if size > room {
+                        eprintln!("[render] {} is too long; showing its first {} frames", path.display(), frames.len());
+                        break;
+                    }
+                    room -= size;
                     let (num, den) = frame.delay().numer_denom_ms();
                     let ms = if den == 0 { 0.0 } else { num as f32 / den as f32 };
                     // Browsers treat a zero delay as 100 ms, and so does the frontend.
@@ -193,5 +206,36 @@ impl MediaCache {
             self.sized.insert(key.clone(), pm);
         }
         self.sized.get(&key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Delay, Frame, Rgba};
+
+    /// A GIF cut short used to keep the decoding loop, and the daemon, busy for ever.
+    #[test]
+    fn a_gif_cut_short_shows_the_frames_it_has() {
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            for n in 0..4u32 {
+                let picture = RgbaImage::from_fn(48, 48, |x, y| Rgba([(x * y + n * 9) as u8, x as u8, y as u8, 255]));
+                encoder.encode_frame(Frame::from_parts(picture, 0, 0, Delay::from_numer_denom_ms(100, 1))).unwrap();
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("aio-gif-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cut.gif"), &gif[..gif.len() / 2]).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = dir.clone();
+        std::thread::spawn(move || {
+            let mut cache = MediaCache::new(&root);
+            let _ = tx.send(matches!(cache.get("cut.gif"), Media::Still(_) | Media::Animated { .. }));
+        });
+        let shown = rx.recv_timeout(std::time::Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(shown, Ok(true));
     }
 }

@@ -145,23 +145,19 @@ pub fn apply(app: &tauri::AppHandle, theme_id: String, rgba: Vec<u8>) -> Result<
     let mut output = state.playback.lock().map_err(|e| e.to_string())?;
     let applied = AppliedFrame { theme_id, rgba };
     let path = state_path(app)?;
-    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let bytes = serde_json::to_vec(&applied).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(path.parent().ok_or("Missing data directory")?).map_err(|e| e.to_string())?;
-    std::fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
     let previous = output.applied.replace(applied);
     if !play_in_daemon(app, &state, &mut output) {
         let rgba = output.applied.as_ref().map(|frame| frame.rgba.clone()).unwrap_or_default();
         if let Err(error) = send_locked(&state, &mut output, &rgba) {
-            let _ = std::fs::remove_file(&temporary);
             output.applied = previous;
             crate::diagnostics::record(app, "apply.failed", &error);
             notify(app, &output);
             return Err(error);
         }
     }
-    if let Err(error) = std::fs::rename(&temporary, &path) {
-        let _ = std::fs::remove_file(&temporary);
+    if let Err(error) = crate::theme_store::replace_file(&path, &bytes) {
         notify(app, &output);
         return Err(format!("Theme is on the screen, but startup state could not be saved: {error}"));
     }

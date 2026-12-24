@@ -11,7 +11,8 @@ const SETTINGS_FILE: &str = "settings.json";
 const RUN_VALUE_NAME: &str = "AIO Screen Studio";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+// A field added later must not reset the ones already stored.
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub autostart: bool,
     /// Only meaningful with autostart on; the UI nests it under that switch.
@@ -92,13 +93,8 @@ pub fn save(app: &AppHandle, settings: Settings) -> Result<Settings, String> {
     let parent = path.parent().ok_or("Missing data directory")?;
     fs::create_dir_all(parent).map_err(|error| format!("Cannot create the data directory: {error}"))?;
 
-    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
-    fs::write(&temporary, bytes).map_err(|error| format!("Cannot write the settings: {error}"))?;
-    if let Err(error) = fs::rename(&temporary, &path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("Cannot replace the settings file: {error}"));
-    }
+    crate::theme_store::replace_file(&path, &bytes).map_err(|error| format!("Cannot write the settings: {error}"))?;
 
     // The registry entry has to follow the switch, or the setting would lie.
     if let Err(error) = apply_autostart(settings.autostart) {
@@ -164,6 +160,13 @@ fn apply_autostart(_enabled: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_field_keeps_the_others() {
+        let settings: Settings = serde_json::from_str(r#"{"language":"ru","brightness":90}"#).unwrap();
+        assert_eq!((settings.language.as_str(), settings.brightness), ("ru", 90));
+        assert!(settings.device_auto_detect);
+    }
 
     #[test]
     fn unknown_values_fall_back_instead_of_failing() {

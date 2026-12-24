@@ -10,7 +10,7 @@ import { EditorView } from "./editor/EditorView";
 import { FontSettings } from "./FontSettings";
 import { ThemeCardFace } from "./ThemeCardFace";
 import { ThemeTransferNotice, useThemeTransfer } from "./ThemeTransfer";
-import { LIVE_FPS, startLiveClock, stopLiveClock, subscribeLiveClock } from "./liveClock";
+import { subscribeLiveClock } from "./liveClock";
 import { materialUsesTelemetry } from "./materials";
 import { useTelemetry } from "./telemetry";
 import { hasMetricVariables } from "./textVariables";
@@ -134,7 +134,6 @@ export function App() {
       }
       if (cancelled) return;
       setAppliedDocument(applied);
-      startLiveClock(LIVE_FPS);
       // Only the editor pulled these, so an applied capture stood still, or
       // black after a restart, as soon as the editor was closed.
       const captures = applied.layers.filter((layer) => layer.visible && layer.type === "capture");
@@ -154,7 +153,6 @@ export function App() {
     return () => {
       cancelled = true;
       unsubscribe?.();
-      stopLiveClock();
     };
     // selectedTheme is a dependency on purpose: saving the open theme replaces
     // it, which restarts this loop with the document that was just saved.

@@ -102,6 +102,11 @@ function standIn({ themes, assets, applied }) {
     const event = shown ? "main-window-shown" : "main-window-closed";
     for (const handler of heard[event] ?? []) callbacks.get(handler)?.({ event, id: 0, payload: null });
   };
+  /** Another theme on the panel, or none, as the tray and startup do it. */
+  load.apply = (id) => {
+    applied = id;
+    for (const handler of heard["playback-changed"] ?? []) callbacks.get(handler)?.({ event: "playback-changed", id: 0, payload: answers.playback_status() });
+  };
   let captured = 0;
   const answers = {
     info: () => ({ connected: true, port: "COM3" }),
@@ -148,6 +153,7 @@ function standIn({ themes, assets, applied }) {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
     invoke: async (command, args) => {
       load.calls[command] = (load.calls[command] ?? 0) + 1;
+      if (load.slow?.[command]) await new Promise((done) => setTimeout(done, load.slow[command]));
       return answers[command]?.(args) ?? null;
     },
   };
@@ -194,6 +200,44 @@ async function perSecond(count, seconds = 3) {
 }
 
 const CHECKS = [
+  {
+    // Saving replaced the draft with what had been saved, typed over or not.
+    name: "Typing while a slow save is under way",
+    themes: () => [theme(1, [text(1, "Hello", box(60, 100, 200, 100))])],
+    async run(page, expect) {
+      await openEditor(page);
+      await page.locator(".layer-select").first().click();
+      const field = page.locator("textarea").first();
+      await field.fill("One");
+      await page.evaluate(() => void (window.load.slow = { save_theme: 1000 }));
+      await page.locator(".editor-bar button", { hasText: /^Save$/ }).click();
+      await field.fill("One and two");
+      await sleep(2000);
+      expect("the text typed meanwhile", await field.inputValue(), (value) => value === "One and two");
+      expect("it is marked as unsaved", await unsaved(page), (yes) => yes);
+    },
+  },
+  {
+    // The preview took its ticks from the loop feeding the panel, and stood
+    // still once that loop had nothing left to do.
+    name: "The editor's canvas keeps moving when another theme leaves the panel",
+    themes: () => [theme(1, [animation(1)]), theme(2, [animation(1)])],
+    applied: true,
+    async run(page, expect) {
+      await sleep(1000);
+      await page.locator(".theme-card-select").nth(1).dblclick();
+      await page.locator(".editor-bar").waitFor();
+      await sleep(1000);
+      const painted = () => page.evaluate(() => window.load.painted);
+      expect("drawings a second", await perSecond(painted), (n) => n >= 10);
+      await page.evaluate(() => window.load.apply(null));
+      await sleep(500);
+      expect("drawings a second after", await perSecond(painted), (n) => n >= 10);
+      await page.evaluate(() => window.load.show(false));
+      await sleep(500);
+      expect("drawings a second with the window closed", await perSecond(painted), (n) => n === 0);
+    },
+  },
   {
     // Two themes that share layer ids once rewrote each other's pictures for
     // as long as the gallery was open.

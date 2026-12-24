@@ -466,10 +466,14 @@ export function useThemeDraft(
         setError("The theme could not be saved.");
         return false;
       }
-      loadedId.current = stored.id;
-      documentRef.current = stored;
-      setDocument(stored);
-      setDirty(false);
+      // Edits made while the file was being written are not in it: they stay in
+      // the draft, unsaved. So does another theme opened in the meantime.
+      if (documentRef.current === document) {
+        loadedId.current = stored.id;
+        documentRef.current = stored;
+        setDocument(stored);
+        setDirty(false);
+      }
       return true;
     } finally {
       setSaving(false);

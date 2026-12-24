@@ -522,11 +522,11 @@ pub fn draw_media(s: &mut Surface, media: &mut MediaCache, layer: &Layer, timest
         let index = track.frame_at(timestamp, speed, looping);
         let (tx, ty, tw, th) = fit_rect(sw, sh, width, height, &layer.transform.fit);
         s.draw_scaled(track.frame(index), tx, ty, tw, th, 1.0, true);
-        draw_effects(s, c, timestamp as f32);
+        draw_effects(s, c, timestamp);
         return;
     }
     let Some((sw, sh)) = media.get(&asset).size() else { return };
-    let index = media.get(&asset).frame_at(timestamp as f32, speed, looping);
+    let index = media.get(&asset).frame_at(timestamp, speed, looping);
     let (tx, ty, tw, th) = fit_rect(sw as f32, sh as f32, width, height, &layer.transform.fit);
     // Resized to the pixels it covers on the layer's own pixmap.
     let k = s.base.sx;
@@ -534,11 +534,11 @@ pub fn draw_media(s: &mut Surface, media: &mut MediaCache, layer: &Layer, timest
     let Some(frame) = media.sized(&asset, index, pw, ph, Channel::Colour) else { return };
 
     s.draw_scaled(frame, tx, ty, tw, th, 1.0, true);
-    draw_effects(s, c, timestamp as f32);
+    draw_effects(s, c, timestamp);
 }
 
 /// Effects read back and displace drawn pixels, so they work on the layer's pixmap.
-fn draw_effects(s: &mut Surface, c: &serde_json::Map<String, serde_json::Value>, timestamp: f32) {
+fn draw_effects(s: &mut Surface, c: &serde_json::Map<String, serde_json::Value>, timestamp: f64) {
     let glitch = effect(c, "glitch");
     let filter = color_filter(c);
     if let Some(amount) = glitch {
@@ -569,11 +569,11 @@ fn color_filter(c: &serde_json::Map<String, serde_json::Value>) -> Option<(Color
 }
 
 /// Horizontal slices shifted sideways with a red/cyan fringe, as `applyGlitch`.
-fn apply_glitch(pm: &mut Pixmap, amount: f32, timestamp: f32) {
+fn apply_glitch(pm: &mut Pixmap, amount: f32, timestamp: f64) {
     let (w, h) = (pm.width() as i64, pm.height() as i64);
     let source = pm.clone();
     let step = (600.0 - amount * 450.0).max(150.0) as f64;
-    let tick = (timestamp as f64 / step).floor();
+    let tick = (timestamp / step).floor();
     let slices = 3 + (amount * 7.0).round() as i64;
     let max_shift = (w as f64 * 0.18 * amount as f64).max(1.0);
     let src = source.pixels();
